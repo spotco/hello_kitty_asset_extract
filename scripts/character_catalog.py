@@ -373,6 +373,8 @@ CHARACTER_CATALOG: dict[str, dict[str, Any]] = {
     "tophat": {
         "display_name": "TOPHAT",
         "style": "tophatstyle",
+        "head_def_bundle": "networkedprototypes",
+        "head_def_name": "TophatStyle_Head_Default",
         "skinned_parts": [
             {"part_name": "body", "bundle": "networkedprototypes", "mesh_name": "TophatStyle_BodyShape_Default", "material_name": "TophatStyle_BodyShape_Default"},
             {"part_name": "head", "bundle": "networkedprototypes", "mesh_name": "TophatStyle_Head_Default", "material_name": "TophatStyle_BodyShape_Default"},

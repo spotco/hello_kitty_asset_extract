@@ -1703,7 +1703,7 @@ BODY_SHAPE_OVERRIDES: dict[str, str] = {
 }
 
 
-def _load_body_mounts(resolver: BundleResolver, char_key: str, style: str) -> dict[str, Any]:
+def _load_body_mounts(resolver: BundleResolver, char_key: str, style: str, spec: dict[str, Any] | None = None) -> dict[str, Any]:
     style_prefix = STYLE_ASSET_PREFIX.get(style, "")
     candidates: list[str] = []
     if char_key in BODY_SHAPE_OVERRIDES:
@@ -1711,6 +1711,19 @@ def _load_body_mounts(resolver: BundleResolver, char_key: str, style: str) -> di
     if style_prefix:
         candidates.append(f"{style_prefix}BodyShape_Default")
     candidates.append("BasicStyle_BodyShape_Default")
+
+    # Check per-character body bundle first (e.g. l_chonkstyle_bodyshape_tuxedosam, l_ministyle_bodyshape_pekkle)
+    if spec is not None:
+        for part in spec.get("skinned_parts", []):
+            if part.get("part_name") == "body" and part.get("bundle") and part["bundle"] != "networkedprototypes":
+                try:
+                    b_env = resolver.load_bundle(part["bundle"])
+                    bm = parse_body_mount_table(b_env, [part.get("mesh_name", "")] + candidates)
+                    if bm.get("body_default") or bm.get("accessory_mounts"):
+                        return bm
+                except FileNotFoundError:
+                    pass
+
     try:
         env_np = resolver.load_bundle("networkedprototypes")
     except FileNotFoundError:
@@ -2022,7 +2035,14 @@ def extract_catalog_character(
         outfit_id = "ww_magical"
 
     resolved_outfit = next((o for o in char_outfit_list if o["id"] == outfit_id), None)
-    use_custom_outfit = bool(outfit_id != "default" and resolved_outfit is not None)
+    is_prefab_char = "prefab_bundle" in spec
+    # Prefab characters already include their default outfit inside the prefab; modular characters
+    # should apply their official `default` outfit pieces from npc_outfits.json too!
+    use_custom_outfit = bool(
+        resolved_outfit is not None
+        and resolved_outfit.get("pieces")
+        and (outfit_id != "default" or not is_prefab_char)
+    )
     use_legacy_magical = bool(outfit_id == "magical" and not use_custom_outfit)
 
     outfit_label = resolved_outfit["label"] if resolved_outfit else format_outfit_label(outfit_id)
@@ -2045,7 +2065,7 @@ def extract_catalog_character(
         head_mounts = parse_head_mount_table(hd_env, spec.get("head_def_name"))
 
     # Load BodyShape mount table (BodyDefault + per-cape/wings overrides under jnt_torso)
-    body_mounts = _load_body_mounts(resolver, char_key, spec["style"]) if use_custom_outfit else {"accessory_mounts": {}}
+    body_mounts = _load_body_mounts(resolver, char_key, spec["style"], spec) if use_custom_outfit else {"accessory_mounts": {}}
 
     custom_has_head_acc = bool(
         use_custom_outfit and any(p.get("slot") == "headaccessory" for p in resolved_outfit.get("pieces", []))
@@ -2203,7 +2223,7 @@ def extract_catalog_character(
                     mats = [ov_mat]
             builder.add_skinned_part(part["part_name"], mesh, bones, mats)
 
-        if spec.get("eye_mesh_bundle") and (head_mounts.get("eye") or not spec.get("head_def_bundle")):
+        if spec.get("eye_mesh_bundle"):
             _attach_emote_mesh_bundle(
                 builder,
                 resolver,

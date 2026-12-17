@@ -117,6 +117,16 @@ def parse_head_mount_table(env: Any, head_def_name: str | None = None) -> dict[s
     """
     eye_labels = (b"EyeDefault", b"EyesDefault", b"EyeMeshSetDefault")
     mouth_labels = (b"MouthDefault", b"MouthMeshSetDefault")
+    acc_start_labels = (b"HeadDefault", b"HeadAccessoryDefault", b"FaceDefault", b"FaceAccessoryDefault")
+
+    go_names: dict[int, str] = {}
+    if head_def_name:
+        for obj in env.objects:
+            if obj.type.name == "GameObject":
+                try:
+                    go_names[obj.path_id] = getattr(obj.read(), "m_Name", "") or ""
+                except Exception:
+                    pass
 
     target_bytes = head_def_name.encode("ascii") if head_def_name else None
     chosen_raw: bytes | None = None
@@ -124,9 +134,12 @@ def parse_head_mount_table(env: Any, head_def_name: str | None = None) -> dict[s
         if obj.type.name != "MonoBehaviour":
             continue
         raw = obj.get_raw_data()
-        if target_bytes is not None and target_bytes not in raw[:256]:
-            continue
-        if b"HeadDefault" in raw or any(lbl in raw for lbl in eye_labels + mouth_labels):
+        if head_def_name is not None:
+            go_pid = struct.unpack_from("<q", raw, 4)[0] if len(raw) >= 12 else 0
+            gname = go_names.get(go_pid, "")
+            if gname != head_def_name and (target_bytes is None or target_bytes not in raw[:256]):
+                continue
+        if any(lbl in raw for lbl in acc_start_labels + eye_labels + mouth_labels):
             chosen_raw = raw
             break
 
@@ -157,12 +170,17 @@ def parse_head_mount_table(env: Any, head_def_name: str | None = None) -> dict[s
             }
             break
 
-    # 2. HeadDefault, FaceDefault, and all per-accessory mount override groups!
-    idx = raw.find(b"HeadDefault")
-    if idx < 4 or struct.unpack_from("<I", raw, idx - 4)[0] != len(b"HeadDefault"):
+    # 2. HeadDefault / HeadAccessoryDefault / FaceDefault / FaceAccessoryDefault + all per-accessory mount override groups!
+    start_idx: int | None = None
+    for lbl in acc_start_labels:
+        pos = raw.find(lbl)
+        if pos >= 4 and struct.unpack_from("<I", raw, pos - 4)[0] == len(lbl):
+            if start_idx is None or pos < start_idx:
+                start_idx = pos
+    if start_idx is None:
         return result
 
-    cur = idx - 4
+    cur = start_idx - 4
     while cur + 16 < len(raw):
         slen = struct.unpack_from("<I", raw, cur)[0]
         if not (2 <= slen <= 64 and cur + 4 + slen <= len(raw)):
@@ -202,9 +220,9 @@ def parse_head_mount_table(env: Any, head_def_name: str | None = None) -> dict[s
             "rot_deg": [rx, ry, rz],
             "scale": [sx or 1.0, sy or 1.0, sz or 1.0],
         }
-        if gname == "HeadDefault" or (slot_id == 6 and is_def == 1):
+        if gname in ("HeadDefault", "HeadAccessoryDefault") or (slot_id == 6 and is_def == 1):
             result["head_default"] = entry
-        elif gname == "FaceDefault" or (slot_id == 7 and is_def == 1):
+        elif gname in ("FaceDefault", "FaceAccessoryDefault") or (slot_id == 7 and is_def == 1):
             result["face_default"] = entry
         for ov in overrides:
             if ov:
@@ -240,11 +258,12 @@ def parse_body_mount_table(env: Any, body_def_names: list[str] | tuple[str, ...]
                 pass
 
     by_go_name: dict[str, bytes] = {}
+    body_labels = (b"BodyDefault", b"BodyAccessoryDefault")
     for obj in env.objects:
         if obj.type.name != "MonoBehaviour":
             continue
         raw = obj.get_raw_data()
-        if b"BodyDefault" not in raw or len(raw) < 32:
+        if not any(lbl in raw for lbl in body_labels) or len(raw) < 32:
             continue
         go_pid = struct.unpack_from("<q", raw, 4)[0]
         gname = go_names.get(go_pid, "")
@@ -258,14 +277,21 @@ def parse_body_mount_table(env: Any, body_def_names: list[str] | tuple[str, ...]
             chosen_raw = by_go_name[cand]
             chosen_name = cand
             break
+    if chosen_raw is None and len(by_go_name) == 1:
+        chosen_name, chosen_raw = next(iter(by_go_name.items()))
 
     result: dict[str, Any] = {"source": chosen_name, "accessory_mounts": {}}
     if chosen_raw is None:
         return result
 
     raw = chosen_raw
-    idx = raw.find(b"BodyDefault")
-    if idx < 4 or struct.unpack_from("<I", raw, idx - 4)[0] != len(b"BodyDefault"):
+    idx: int | None = None
+    for lbl in body_labels:
+        pos = raw.find(lbl)
+        if pos >= 4 and struct.unpack_from("<I", raw, pos - 4)[0] == len(lbl):
+            if idx is None or pos < idx:
+                idx = pos
+    if idx is None:
         return result
 
     cur = idx - 4
@@ -308,7 +334,7 @@ def parse_body_mount_table(env: Any, body_def_names: list[str] | tuple[str, ...]
             "rot_deg": [rx, ry, rz],
             "scale": [sx or 1.0, sy or 1.0, sz or 1.0],
         }
-        if gname == "BodyDefault" or (slot_id == 8 and is_def == 1):
+        if gname in ("BodyDefault", "BodyAccessoryDefault") or (slot_id == 8 and is_def == 1):
             result["body_default"] = entry
         if slot_id == 8:
             for ov in overrides:
