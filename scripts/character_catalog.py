@@ -142,6 +142,7 @@ CHARACTER_CATALOG: dict[str, dict[str, Any]] = {
         "style": "ministyle",
         "prefab_bundle": "l_magicalgirl_cinnamoroll",
         "prefab_root": "MagicalGirl_Cinnamoroll_Character",
+        "head_def_bundle": "l_ministyle_head_cinnamoroll",
         "exclude_go_substrings": ["MagicalGirl", "GlowBlocker", "VFX", "Gem"],
         "material_overrides": {
             "MiniStyle_BodyShape_Default": ("networkedprototypes", "MiniStyle_BodyShape_Cinnamoroll"),
@@ -172,6 +173,8 @@ CHARACTER_CATALOG: dict[str, dict[str, Any]] = {
         "style": "basicstyle",
         "prefab_bundle": "l_magicalgirl_hellokitty",
         "prefab_root": "MagicalGirl_HelloKitty_Character",
+        "head_def_bundle": "networkedprototypes",
+        "head_def_name": "BasicStyle_Head_HelloKitty",
         "exclude_go_substrings": ["MagicalGirl", "GlowBlocker", "VFX", "Gem"],
         "character_clips": ["HelloKitty_Idle"],
     },
@@ -180,6 +183,7 @@ CHARACTER_CATALOG: dict[str, dict[str, Any]] = {
         "style": "basicstyle",
         "prefab_bundle": "l_magicalgirl_mymelody",
         "prefab_root": "MagicalGirl_MyMelody_Character",
+        "head_def_bundle": "l_basicstyle_head_mymelody",
         "exclude_go_substrings": ["MagicalGirl", "GlowBlocker", "VFX", "Gem"],
         "extra_skinned_parts": [
             {"part_name": "tail", "bundle": "networkedprototypes", "mesh_name": "BasicStyle_Tail_MyMelody", "material_name": "BasicStyle_Tail_MyMelody"},
@@ -191,6 +195,8 @@ CHARACTER_CATALOG: dict[str, dict[str, Any]] = {
         "style": "basicstyle",
         "prefab_bundle": "l_magicalgirl_kuromi",
         "prefab_root": "MagicalGirl_Kuromi_Character",
+        "head_def_bundle": "networkedprototypes",
+        "head_def_name": "BasicStyle_Head_Kuromi",
         "exclude_go_substrings": ["MagicalGirl", "GlowBlocker", "VFX", "Gem"],
         "character_clips": ["Kuromi_Idle"],
     },
@@ -199,6 +205,8 @@ CHARACTER_CATALOG: dict[str, dict[str, Any]] = {
         "style": "basicstyle",
         "prefab_bundle": "l_magicalgirl_chococat",
         "prefab_root": "MagicalGirl_Chococat_Character",
+        "head_def_bundle": "networkedprototypes",
+        "head_def_name": "BasicStyle_Head_Chococat",
         "exclude_go_substrings": ["MagicalGirl", "GlowBlocker", "VFX", "Gem"],
         "extra_skinned_parts": [
             {"part_name": "tail", "bundle": "networkedprototypes", "mesh_name": "BasicStyle_Tail_Chococat", "material_name": "BasicStyle_Tail_Chococat"},
@@ -386,6 +394,7 @@ CHARACTER_CATALOG: dict[str, dict[str, Any]] = {
         "style": "chonkstyle",
         "prefab_bundle": "l_magicalgirl_cogimyun1",
         "prefab_root": "MagicalGirl_Cogimyun1_Character",
+        "head_def_bundle": "l_chonkstyle_head_cogimyun",
         "exclude_go_substrings": ["GlowBlocker", "VFX", "Gem"],
     },
 }

@@ -58,7 +58,13 @@ UnityPy.config.FALLBACK_UNITY_VERSION = "6000.0.78f1"
 - `m_ClipBindingConstant.genericBindings[i].path` is the CRC32 hash of the bone's relative transform path under the character root — 100% of bone bindings match the BodyStyle rig.
 - Unity->glTF conversion mirrors X (`pos: (-x, y, z)`, `rot: (x, -y, -z, w)` with sign continuity across frames).
 
-### 5. Watch-outs
+### 5. Official NPC Outfits, Dye Palettes & BodyAccessory Mounts (`scripts/outfit_resolver.py`, `scripts/extract_character_glb.py`)
+- `outfit_resolver.py` parses `definitions` (`NpcDefinitionAsset -> item_npcoutfit_*.InventoryItemDefinitionAsset -> *.AvatarOutfitCollection -> Outfit pieces + dye_id`) and `deferredserviceconfigs` (`Default.DyeDataServiceConfig`, 1,398 dye palettes / 568 swatches), caching **317 official outfits across 18 characters** (including all **31 Cinnamoroll outfits**) in `reports/npc_outfits.json`.
+- **Dye-palette compositing**: Dyeable pieces with `_PatternMap` (`_P`) textures are composited in-memory with Pillow `ImageChops` (`R -> c1, G -> c2, B -> c3, 1-A -> c4`, unmasked -> base) using either the outfit's `dye_id` palette or baked material `_PaletteColor1..5` (and shared `_PatternMap` across sibling translucent/iridescent sub-materials like `CCourtFairyDress`).
+- **Exact URP surface opacity**: `register_material()` respects Unity's `_Surface`, `_DstBlend`, `_AlphaClip`, and `m_CustomRenderQueue` flags so opaque materials (`_Surface == 0.0`) whose `_BaseMap` alpha contains non-transparency data (e.g. `CTLogoCap`, `WWMagicalTiaraHexagon`) stay opaque instead of punching holes.
+- **Head/Face/Body accessory mounts**: `parse_head_mount_table()` parses `HeadDefault`, `FaceDefault`, and all per-hat/glasses overrides under `jnt_head`; `parse_body_mount_table()` parses `BodyDefault` and per-cape/wings overrides (`LUCK27CinnamorollCape`, `CCourtPointyWings`, etc.) from `networkedprototypes` under `jnt_torso`. Self-contained skinned capes/wings with their own local `jnt_root` are mounted under `jnt_torso` in an isolated bone subtree (`add_mounted_skinned_accessory()`) so they never collide with the character's ground `jnt_root`.
+
+### 6. Watch-outs
 - Never call `obj.read()` broadly on `MonoBehaviour` objects (hangs UnityPy); read raw bytes with `obj.get_raw_data()` when inspecting MonoBehaviours.
 - Keep `extract_character_glb.py` self-contained: PNG textures are both saved to `extracted/characters/<slug>/textures/` and embedded as GLB `bufferView` images (`mimeType: "image/png"`).
 - In Three.js, transparent face-plate materials use `depthWrite = false`, `polygonOffset`, and `renderOrder = 2` to prevent z-fighting against head geometry; `SkinnedMesh.frustumCulled = false` prevents culling during wide animations.
@@ -77,10 +83,11 @@ E:\dev\hello_kitty_asset_extract\
 │   ├── common.py              # Unity 6 config, fast CAB indexer, BundleResolver
 │   ├── anim_decoder.py        # Unity StreamedClip/DenseClip/ConstantClip -> glTF decoder
 │   ├── character_catalog.py   # BodyStyle rigs, animation bundles, 19-character Sanrio catalog
-│   ├── extract_character_glb.py # Rigged + animated multi-part GLB exporter
+│   ├── outfit_resolver.py     # Official NPC outfit index (317 outfits), dye palettes, Head/Body mount parsers
+│   ├── extract_character_glb.py # Rigged + animated multi-part GLB exporter (with --outfit / --all-outfits)
 │   ├── inventory_assets.py    # Fast --cab-only indexer & optional full CSV inventory
 │   └── inspect_cinnamoroll_parts.py # Legacy single-bundle inspection tool
-├── web_character_viewer\      # Three.js r164 character viewer (live anims, scrub, emotes, extract UI)
-├── reports\                   # cab_index.json (gitignored), inspection JSONs
+├── web_character_viewer\      # Three.js r164 character viewer (live outfits, anims, scrub, emotes, extract UI)
+├── reports\                   # cab_index.json & npc_outfits.json (gitignored), inspection JSONs
 └── extracted\characters\      # Exported GLBs, PNG textures, metadata, index.json (gitignored)
 ```

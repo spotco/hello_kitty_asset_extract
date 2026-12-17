@@ -213,6 +213,41 @@ select:disabled {
   font-size: 13px;
 }
 
+.outfit-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  border-radius: 8px;
+  background: rgba(244, 114, 182, 0.1);
+  border: 1px solid rgba(244, 114, 182, 0.34);
+}
+
+.outfit-control__label {
+  font-size: 12px;
+  font-weight: 600;
+  color: #f9a8d4;
+}
+
+.outfit-control select {
+  padding: 4px 8px;
+  font-size: 13px;
+  max-width: 240px;
+}
+
+.icon-btn {
+  padding: 3px 8px;
+  font-size: 15px;
+  line-height: 1.1;
+  font-weight: 700;
+}
+
+.outfit-counter {
+  font-size: 11px;
+  color: #cbd5e1;
+  font-variant-numeric: tabular-nums;
+}
+
 .status {
   margin-left: auto;
   color: var(--muted);

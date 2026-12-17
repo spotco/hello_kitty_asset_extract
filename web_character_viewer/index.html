@@ -27,7 +27,7 @@
         <div id="characterList" class="character-list"></div>
         <div class="sidebar__footer">
           <div class="extract-row">
-            <select id="catalogSelect" title="Extract a character or outfit variant"></select>
+            <select id="catalogSelect" title="Extract a character from game bundles"></select>
             <button id="extractBtn" type="button">Extract</button>
           </div>
         </div>
@@ -36,13 +36,23 @@
       <section class="viewer-shell">
         <header class="toolbar">
           <button id="resetCamera" type="button">Reset camera</button>
-          <label><input id="toggleAutoRotate" type="checkbox"> Turntable</label>
-          <label><input id="toggleWireframe" type="checkbox"> Wireframe</label>
-          <label><input id="toggleSkeleton" type="checkbox"> Skeleton</label>
+
+          <div class="outfit-control" id="outfitControl" hidden>
+            <span class="outfit-control__label">Outfit</span>
+            <button id="prevOutfit" type="button" class="icon-btn" title="Previous outfit ([)">‹</button>
+            <select id="outfitSelect" title="Switch character outfit"></select>
+            <button id="nextOutfit" type="button" class="icon-btn" title="Next outfit (])">›</button>
+            <span id="outfitCounter" class="outfit-counter"></span>
+          </div>
+
           <label class="emote-control" id="emoteControl" hidden>
             Expression
             <select id="emoteSelect"></select>
           </label>
+
+          <label><input id="toggleAutoRotate" type="checkbox"> Turntable</label>
+          <label><input id="toggleWireframe" type="checkbox"> Wireframe</label>
+          <label><input id="toggleSkeleton" type="checkbox"> Skeleton</label>
           <span id="status" class="status">Ready</span>
         </header>
 

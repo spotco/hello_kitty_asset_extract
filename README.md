@@ -30,11 +30,14 @@ List available characters in the curated catalog:
 python scripts\extract_character_glb.py --list
 ```
 
-Extract a single character (full unified skeleton, textures, live-switchable Emote A–E face plates, and decoded Unity animations):
+Extract a single character or specific official NPC outfit (full unified skeleton, textures with dye-palette compositing, live-switchable Emote A–E face plates, mounted accessories/capes/wings, and decoded Unity animations):
 
 ```powershell
 python scripts\extract_character_glb.py --name cinnamoroll
-python scripts\extract_character_glb.py --name hellokitty --outfit magical
+python scripts\extract_character_glb.py --name cinnamoroll --list-outfits
+python scripts\extract_character_glb.py --name cinnamoroll --outfit spookycelebration_lolita
+python scripts\extract_character_glb.py --name cinnamoroll --all-outfits
+python scripts\extract_character_glb.py --name hellokitty --outfit ccourt_wings
 ```
 
 Extract all 19 curated Sanrio characters at once (~20 seconds):
@@ -54,7 +57,8 @@ python server.py
 Then open **<http://localhost:5173/web_character_viewer/>**.
 
 Viewer features:
-- Sidebar with search, BodyStyle tags, triangle/texture/animation stats, and on-demand extraction (`POST /api/extract`) including Magical Girl outfit variants
+- Sidebar with search, BodyStyle tags, outfit counts, triangle/texture/animation stats, and on-demand extraction (`POST /api/extract`)
+- **Live Outfit Switcher** in the top toolbar (`‹` / `›` buttons, dropdown with 317 official NPC outfits across 18 characters including all 31 Cinnamoroll outfits, `[` / `]` hotkeys, automatic on-demand extraction for unextracted `⚡` outfits, preserving camera, animation timestamp, and expression)
 - Real decoded Unity animation playback with clip selector, timeline scrubber, speed control (`0.25x`–`2.0x`), play/pause/stop, loop, and smooth crossfades
 - Live **Expression (Emote A–E)** switcher for eye & mouth face plates
 - Turntable auto-rotate, Wireframe, Skeleton helper, and Reset camera controls

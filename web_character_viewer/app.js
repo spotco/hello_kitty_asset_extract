@@ -11,6 +11,11 @@ const characterListEl = document.getElementById('characterList');
 const searchEl = document.getElementById('characterSearch');
 const catalogSelectEl = document.getElementById('catalogSelect');
 const extractBtnEl = document.getElementById('extractBtn');
+const outfitControlEl = document.getElementById('outfitControl');
+const outfitSelectEl = document.getElementById('outfitSelect');
+const outfitCounterEl = document.getElementById('outfitCounter');
+const prevOutfitBtn = document.getElementById('prevOutfit');
+const nextOutfitBtn = document.getElementById('nextOutfit');
 const animationSelectEl = document.getElementById('animationSelect');
 const animationStatusEl = document.getElementById('animationStatus');
 const animationTimeEl = document.getElementById('animationTime');
@@ -67,9 +72,11 @@ let currentMixer = null;
 let currentClips = [];
 let currentAction = null;
 let currentSkeletonHelper = null;
-let activeSlug = null;
+let activeKey = null;
+let activeOutfitId = 'default';
 let currentEmotes = [];
 let isScrubbing = false;
+let outfitBusy = false;
 
 const EMOTE_REGEX = /_Emote([A-Za-z0-9]+)$/;
 
@@ -79,6 +86,10 @@ function setStatus(message) {
 
 function setAnimationStatus(message) {
   animationStatusEl.textContent = message;
+}
+
+function getActiveCharacter() {
+  return characterEntries.find((c) => c.key === activeKey) || null;
 }
 
 function updateRendererSize() {
@@ -161,7 +172,7 @@ function applyEmote(selectedEmote) {
   });
 }
 
-function populateEmotes(root, entryEmotes) {
+function populateEmotes(root, entryEmotes, preferredEmote = null) {
   const found = new Set(entryEmotes || []);
   root.traverse((object) => {
     const match = EMOTE_REGEX.exec(object.name || '');
@@ -181,10 +192,35 @@ function populateEmotes(root, entryEmotes) {
     opt.textContent = emote.replace('Emote', 'Emote ');
     emoteSelectEl.append(opt);
   });
-  const defaultEmote = currentEmotes.includes('EmoteA') ? 'EmoteA' : currentEmotes[0];
-  emoteSelectEl.value = defaultEmote;
+  const chosen =
+    (preferredEmote && currentEmotes.includes(preferredEmote) && preferredEmote) ||
+    (currentEmotes.includes('EmoteA') ? 'EmoteA' : currentEmotes[0]);
+  emoteSelectEl.value = chosen;
   emoteControlEl.hidden = false;
-  applyEmote(defaultEmote);
+  applyEmote(chosen);
+}
+
+function populateOutfits(character, selectedOutfitId) {
+  const outfits = character?.outfits || [];
+  outfitSelectEl.innerHTML = '';
+  if (outfits.length <= 1) {
+    outfitControlEl.hidden = true;
+    return;
+  }
+  outfits.forEach((outfit, idx) => {
+    const opt = document.createElement('option');
+    opt.value = outfit.id;
+    const prefix = outfit.extracted ? '' : '⚡ ';
+    opt.textContent = `${prefix}${outfit.label}`;
+    outfitSelectEl.append(opt);
+    if (outfit.id === selectedOutfitId) {
+      outfitCounterEl.textContent = `${idx + 1}/${outfits.length}`;
+    }
+  });
+  outfitSelectEl.value = selectedOutfitId;
+  const activeIdx = Math.max(0, outfits.findIndex((o) => o.id === selectedOutfitId));
+  outfitCounterEl.textContent = `${activeIdx + 1}/${outfits.length}`;
+  outfitControlEl.hidden = false;
 }
 
 function prepareMaterials(root) {
@@ -192,7 +228,6 @@ function prepareMaterials(root) {
     if (!object.isMesh) {
       return;
     }
-    // Disable frustum culling on skinned meshes so animations never pop out of view
     if (object.isSkinnedMesh) {
       object.frustumCulled = false;
     }
@@ -231,7 +266,6 @@ function fitCameraToObject(root) {
   const center = box.getCenter(new THREE.Vector3());
   const radius = Math.max(size.x * 0.82, size.y, size.z, 0.5);
   const distance = (radius / Math.tan(THREE.MathUtils.degToRad(camera.fov * 0.5))) * 1.05;
-  // Front-3/4 view looking at character face
   camera.position.copy(center).add(new THREE.Vector3(distance * 0.25, distance * 0.14, distance));
   camera.near = Math.max(radius / 100, 0.01);
   camera.far = Math.max(radius * 25, 100);
@@ -240,7 +274,7 @@ function fitCameraToObject(root) {
   controls.update();
 }
 
-function populateAnimations(animations) {
+function populateAnimations(animations, preferredIndex = 0) {
   animationSelectEl.innerHTML = '';
   if (!animations.length) {
     const option = document.createElement('option');
@@ -262,10 +296,12 @@ function populateAnimations(animations) {
     option.textContent = `${clip.name || `Animation ${index + 1}`}${dur}`;
     animationSelectEl.append(option);
   });
+  const clamped = Math.max(0, Math.min(preferredIndex, animations.length - 1));
+  animationSelectEl.value = String(clamped);
   setAnimationStatus(`${animations.length} animation clip(s) loaded.`);
 }
 
-function playSelectedAnimation() {
+function playSelectedAnimation({ startTime = 0, paused = false, crossfade = true } = {}) {
   if (!currentMixer || !currentClips.length) {
     return;
   }
@@ -277,10 +313,10 @@ function playSelectedAnimation() {
   nextAction.reset();
   nextAction.setLoop(loopEl.checked ? THREE.LoopRepeat : THREE.LoopOnce, loopEl.checked ? Infinity : 1);
   nextAction.clampWhenFinished = !loopEl.checked;
-  nextAction.paused = false;
+  nextAction.paused = paused;
   nextAction.timeScale = Number(speedSliderEl.value) || 1.0;
 
-  if (currentAction && currentAction !== nextAction) {
+  if (crossfade && currentAction && currentAction !== nextAction) {
     currentAction.fadeOut(0.18);
     nextAction.fadeIn(0.18).play();
   } else {
@@ -289,8 +325,12 @@ function playSelectedAnimation() {
     }
     nextAction.play();
   }
+  if (startTime > 0 && clip.duration > 0) {
+    nextAction.time = startTime % clip.duration;
+    currentMixer.update(0);
+  }
   currentAction = nextAction;
-  setAnimationStatus(`Playing: ${clip.name || 'unnamed clip'}`);
+  setAnimationStatus(paused ? `Paused: ${clip.name}` : `Playing: ${clip.name || 'unnamed clip'}`);
 }
 
 function pauseAnimation() {
@@ -310,26 +350,92 @@ function stopAnimation() {
   }
 }
 
-async function loadCharacter(entry) {
-  activeSlug = entry.slug;
-  setStatus(`Loading ${entry.name}…`);
-  emptyStateEl.hidden = true;
-  disposeCurrentModel();
+async function loadCharacter(entry, outfitId = 'default', { preserveView = false } = {}) {
+  // Capture current state when switching outfits on the same character
+  const sameChar = preserveView && entry.key === activeKey && currentRoot !== null;
+  const savedState = sameChar
+    ? {
+        camPos: camera.position.clone(),
+        camTarget: controls.target.clone(),
+        clipIdx: Number(animationSelectEl.value) || 0,
+        animTime: currentAction ? currentAction.time : 0,
+        animPaused: currentAction ? currentAction.paused : false,
+        emote: emoteSelectEl.value || null,
+      }
+    : null;
+
+  activeKey = entry.key;
+  activeOutfitId = outfitId;
+  populateOutfits(entry, outfitId);
   renderCharacterList();
 
+  let outfitInfo = (entry.outfits || []).find((o) => o.id === outfitId) || {
+    id: outfitId,
+    label: outfitId === 'default' ? 'Default' : outfitId,
+    extracted: outfitId === 'default',
+    glb: entry.glb,
+    triangleCount: entry.triangleCount,
+    textureCount: entry.textureCount,
+    boneCount: entry.boneCount,
+    sizeKB: entry.sizeKB,
+    emotes: entry.emotes,
+  };
+
+  // Auto-extract unextracted outfit on demand!
+  if (!outfitInfo.extracted) {
+    outfitBusy = true;
+    outfitSelectEl.disabled = true;
+    prevOutfitBtn.disabled = true;
+    nextOutfitBtn.disabled = true;
+    setStatus(`Extracting ${entry.name} — ${outfitInfo.label}…`);
+    try {
+      const resp = await fetch(
+        `/api/extract?name=${encodeURIComponent(entry.key)}&outfit=${encodeURIComponent(outfitId)}`,
+        { method: 'POST' },
+      );
+      const payload = await resp.json();
+      if (!resp.ok || !payload.ok) {
+        throw new Error((payload.log || []).slice(-3).join(' | ') || `HTTP ${resp.status}`);
+      }
+      characterEntries = (payload.characters || []).sort((a, b) => a.name.localeCompare(b.name));
+      entry = characterEntries.find((c) => c.key === activeKey) || entry;
+      outfitInfo = (entry.outfits || []).find((o) => o.id === outfitId) || outfitInfo;
+      populateOutfits(entry, outfitId);
+      renderCharacterList();
+    } catch (err) {
+      console.error(err);
+      setStatus(`Failed to extract ${outfitInfo.label}: ${err.message}`);
+      outfitBusy = false;
+      outfitSelectEl.disabled = false;
+      prevOutfitBtn.disabled = false;
+      nextOutfitBtn.disabled = false;
+      return;
+    } finally {
+      outfitBusy = false;
+      outfitSelectEl.disabled = false;
+      prevOutfitBtn.disabled = false;
+      nextOutfitBtn.disabled = false;
+    }
+  }
+
+  const labelSuffix = outfitInfo.id === 'default' ? '' : ` — ${outfitInfo.label}`;
+  setStatus(`Loading ${entry.name}${labelSuffix}…`);
+  emptyStateEl.hidden = true;
+  disposeCurrentModel();
+
   try {
-    const url = `${entry.glb}?t=${Date.now()}`;
+    const url = `${outfitInfo.glb}?t=${Date.now()}`;
     const gltf = await loader.loadAsync(url);
     currentRoot = gltf.scene;
-    currentRoot.name = entry.name;
+    currentRoot.name = `${entry.name}${labelSuffix}`;
     scene.add(currentRoot);
 
     prepareMaterials(currentRoot);
-    populateEmotes(currentRoot, entry.emotes);
+    populateEmotes(currentRoot, outfitInfo.emotes || entry.emotes, savedState?.emote || null);
 
     currentClips = gltf.animations || [];
     currentMixer = currentClips.length ? new THREE.AnimationMixer(currentRoot) : null;
-    populateAnimations(currentClips);
+    populateAnimations(currentClips, savedState ? savedState.clipIdx : 0);
 
     const skeletonTarget = currentRoot.getObjectByProperty('type', 'SkinnedMesh');
     if (skeletonTarget) {
@@ -340,31 +446,61 @@ async function loadCharacter(entry) {
 
     applyWireframe(wireframeEl.checked);
     updateSkeletonVisibility();
-    fitCameraToObject(currentRoot);
 
+    if (savedState) {
+      camera.position.copy(savedState.camPos);
+      controls.target.copy(savedState.camTarget);
+      controls.update();
+    } else {
+      fitCameraToObject(currentRoot);
+    }
+
+    const tris = outfitInfo.triangleCount ?? entry.triangleCount ?? 0;
+    const bones = outfitInfo.boneCount ?? entry.boneCount ?? 0;
+    const texs = outfitInfo.textureCount ?? entry.textureCount ?? 0;
+    const sizeKB = outfitInfo.sizeKB ?? entry.sizeKB;
     const partsInfo = [
-      `${(entry.triangleCount || 0).toLocaleString()} tris`,
-      `${entry.boneCount || 0} bones`,
-      `${entry.textureCount || 0} textures`,
+      `${tris.toLocaleString()} tris`,
+      `${bones} bones`,
+      `${texs} textures`,
       `${currentClips.length} anims`,
     ];
-    if (entry.sizeKB) {
-      partsInfo.push(`${entry.sizeKB} KB`);
+    if (sizeKB) {
+      partsInfo.push(`${sizeKB} KB`);
     }
-    modelBadgeEl.innerHTML = `<strong>${entry.name}</strong>${partsInfo.join(' · ')}`;
+    const outfitLine = outfitInfo.id === 'default' ? '' : `<span class="badge-outfit">${outfitInfo.label}</span>`;
+    modelBadgeEl.innerHTML = `<strong>${entry.name}${outfitLine ? ` · ${outfitInfo.label}` : ''}</strong>${partsInfo.join(' · ')}`;
     modelBadgeEl.hidden = false;
 
-    setStatus(`Loaded ${entry.name}`);
+    setStatus(`Loaded ${entry.name}${labelSuffix}`);
     if (currentClips.length) {
-      playSelectedAnimation();
+      playSelectedAnimation({
+        startTime: savedState ? savedState.animTime : 0,
+        paused: savedState ? savedState.animPaused : false,
+        crossfade: false,
+      });
     }
   } catch (error) {
     console.error(error);
     emptyStateEl.hidden = false;
     emptyStateEl.textContent = 'Failed to load character GLB.';
-    setStatus(`Failed to load ${entry.name}`);
+    setStatus(`Failed to load ${entry.name}${labelSuffix}`);
     setAnimationStatus(String(error));
   }
+}
+
+async function stepOutfit(delta) {
+  if (outfitBusy) {
+    return;
+  }
+  const ch = getActiveCharacter();
+  const outfits = ch?.outfits || [];
+  if (outfits.length <= 1) {
+    return;
+  }
+  const idx = outfits.findIndex((o) => o.id === activeOutfitId);
+  const nextIdx = (idx + delta + outfits.length) % outfits.length;
+  await loadCharacter(ch, outfits[nextIdx].id, { preserveView: true });
 }
 
 function renderCharacterList() {
@@ -373,13 +509,13 @@ function renderCharacterList() {
     return (
       !query ||
       entry.name.toLowerCase().includes(query) ||
-      entry.slug.toLowerCase().includes(query) ||
+      entry.key.toLowerCase().includes(query) ||
       (entry.style || '').toLowerCase().includes(query)
     );
   });
 
   characterListEl.innerHTML = '';
-  characterCountEl.textContent = `${filtered.length} of ${characterEntries.length} extracted character(s)`;
+  characterCountEl.textContent = `${filtered.length} of ${characterEntries.length} character(s)`;
 
   if (!filtered.length) {
     const empty = document.createElement('div');
@@ -393,20 +529,22 @@ function renderCharacterList() {
     const button = document.createElement('button');
     button.type = 'button';
     button.className = 'character-item';
-    if (entry.slug === activeSlug) {
+    if (entry.key === activeKey) {
       button.classList.add('is-active');
     }
     const styleLabel = (entry.style || '').replace('style', '');
     const animCount = entry.animationCount ?? (entry.animationNames || []).length;
+    const outfitCount = entry.outfitCount || (entry.outfits || []).length || 1;
+    const outfitBadge = outfitCount > 1 ? ` · ${outfitCount} outfits` : '';
     button.innerHTML = `
       <div class="character-item__top">
         <span class="character-item__name">${entry.name}</span>
         ${styleLabel ? `<span class="character-item__pill">${styleLabel}</span>` : ''}
       </div>
-      <div class="character-item__meta">${(entry.triangleCount || 0).toLocaleString()} tris · ${entry.textureCount || 0} tex · ${animCount} anims</div>
+      <div class="character-item__meta">${(entry.triangleCount || 0).toLocaleString()} tris · ${animCount} anims${outfitBadge}</div>
     `;
     button.addEventListener('click', () => {
-      loadCharacter(entry);
+      loadCharacter(entry, 'default', { preserveView: false });
     });
     characterListEl.append(button);
   });
@@ -416,29 +554,22 @@ function renderCatalogSelect() {
   catalogSelectEl.innerHTML = '';
   catalogEntries.forEach((item) => {
     const opt = document.createElement('option');
-    opt.value = `${item.key}|default`;
-    opt.textContent = item.name;
+    opt.value = item.key;
+    opt.textContent = item.outfitCount ? `${item.name} (${item.outfitCount} outfits)` : item.name;
     catalogSelectEl.append(opt);
-    if (item.hasMagical) {
-      const mOpt = document.createElement('option');
-      mOpt.value = `${item.key}|magical`;
-      mOpt.textContent = `${item.name} (Magical Girl)`;
-      catalogSelectEl.append(mOpt);
-    }
   });
   extractBtnEl.disabled = !catalogEntries.length;
 }
 
 async function triggerExtract() {
-  const raw = catalogSelectEl.value;
-  if (!raw) {
+  const key = catalogSelectEl.value;
+  if (!key) {
     return;
   }
-  const [key, outfit] = raw.split('|');
   extractBtnEl.disabled = true;
-  setStatus(`Extracting ${key} (${outfit})…`);
+  setStatus(`Extracting ${key}…`);
   try {
-    const resp = await fetch(`/api/extract?name=${encodeURIComponent(key)}&outfit=${encodeURIComponent(outfit)}`, {
+    const resp = await fetch(`/api/extract?name=${encodeURIComponent(key)}&outfit=default`, {
       method: 'POST',
     });
     const payload = await resp.json();
@@ -447,10 +578,9 @@ async function triggerExtract() {
     }
     characterEntries = (payload.characters || []).sort((a, b) => a.name.localeCompare(b.name));
     renderCharacterList();
-    const targetSlug = outfit === 'magical' ? `${key}_magical` : key;
-    const newlyExtracted = characterEntries.find((c) => c.slug === targetSlug) || characterEntries.find((c) => c.key === key);
+    const newlyExtracted = characterEntries.find((c) => c.key === key);
     if (newlyExtracted) {
-      await loadCharacter(newlyExtracted);
+      await loadCharacter(newlyExtracted, 'default');
     } else {
       setStatus(`Extracted ${key}`);
     }
@@ -477,8 +607,8 @@ async function loadIndex() {
       emptyStateEl.textContent = 'No extracted characters yet. Pick one below and click Extract!';
       setStatus('No extracted characters found');
     } else {
-      const initial = characterEntries.find((c) => c.slug === 'cinnamoroll') || characterEntries[0];
-      await loadCharacter(initial);
+      const initial = characterEntries.find((c) => c.key === 'cinnamoroll') || characterEntries[0];
+      await loadCharacter(initial, 'default');
     }
   } catch (error) {
     console.error(error);
@@ -516,12 +646,30 @@ extractBtnEl.addEventListener('click', triggerExtract);
 wireframeEl.addEventListener('change', () => applyWireframe(wireframeEl.checked));
 skeletonEl.addEventListener('change', updateSkeletonVisibility);
 emoteSelectEl.addEventListener('change', () => applyEmote(emoteSelectEl.value));
+outfitSelectEl.addEventListener('change', () => {
+  const ch = getActiveCharacter();
+  if (ch && !outfitBusy) {
+    loadCharacter(ch, outfitSelectEl.value, { preserveView: true });
+  }
+});
+prevOutfitBtn.addEventListener('click', () => stepOutfit(-1));
+nextOutfitBtn.addEventListener('click', () => stepOutfit(1));
+window.addEventListener('keydown', (e) => {
+  if (e.target && ['INPUT', 'SELECT', 'TEXTAREA'].includes(e.target.tagName)) {
+    return;
+  }
+  if (e.key === '[') {
+    stepOutfit(-1);
+  } else if (e.key === ']') {
+    stepOutfit(1);
+  }
+});
 document.getElementById('resetCamera').addEventListener('click', () => {
   if (currentRoot) {
     fitCameraToObject(currentRoot);
   }
 });
-document.getElementById('playAnimation').addEventListener('click', playSelectedAnimation);
+document.getElementById('playAnimation').addEventListener('click', () => playSelectedAnimation());
 document.getElementById('pauseAnimation').addEventListener('click', pauseAnimation);
 document.getElementById('stopAnimation').addEventListener('click', stopAnimation);
 animationSelectEl.addEventListener('change', () => {
@@ -531,7 +679,7 @@ animationSelectEl.addEventListener('change', () => {
 });
 loopEl.addEventListener('change', () => {
   if (currentAction) {
-    playSelectedAnimation();
+    playSelectedAnimation({ startTime: currentAction.time, crossfade: false });
   }
 });
 speedSliderEl.addEventListener('input', () => {

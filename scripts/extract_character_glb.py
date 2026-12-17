@@ -24,6 +24,13 @@ from common import (
     safe_name,
     write_json,
 )
+from outfit_resolver import (
+    STYLE_ASSET_PREFIX,
+    format_outfit_label,
+    load_or_build_npc_outfits,
+    parse_body_mount_table,
+    parse_head_mount_table,
+)
 
 TEXTURE_PROPERTY_PRIORITY = [
     "_BaseMap",
@@ -211,6 +218,109 @@ def material_base_texture(material: Any, resolver: BundleResolver) -> tuple[Any 
         if tex is not None:
             return tex, pptr_path_id(tpptr)
     return None, 0
+
+
+def material_pattern_texture(material: Any, resolver: BundleResolver) -> tuple[Any | None, int]:
+    """Return (Texture2D data, path_id) for the _PatternMap dye mask slot on a Unity Material."""
+    if material is None:
+        return None, 0
+    saved = getattr(material, "m_SavedProperties", None)
+    tex_envs = getattr(saved, "m_TexEnvs", None)
+    for prop, payload in iter_named_entries(tex_envs) or []:
+        if str(prop) == "_PatternMap":
+            tpptr = extract_texture_pptr(payload)
+            if tpptr is not None and pptr_path_id(tpptr):
+                tex = resolver.read_pptr(tpptr, {"Texture2D"})
+                if tex is not None:
+                    return tex, pptr_path_id(tpptr)
+    return None, 0
+
+
+def material_float_props(material: Any) -> dict[str, float]:
+    """Return all named float properties on a Unity Material as {name: float}."""
+    out: dict[str, float] = {}
+    if material is None:
+        return out
+    saved = getattr(material, "m_SavedProperties", None)
+    floats = getattr(saved, "m_Floats", None)
+    for prop, val in iter_named_entries(floats) or []:
+        if val is None:
+            continue
+        try:
+            out[str(prop)] = float(val)
+        except Exception:
+            pass
+    return out
+
+
+def material_color_props(material: Any) -> dict[str, list[float]]:
+    """Return all named color properties on a Unity Material as {name: [r, g, b, a]}."""
+    out: dict[str, list[float]] = {}
+    if material is None:
+        return out
+    saved = getattr(material, "m_SavedProperties", None)
+    colors = getattr(saved, "m_Colors", None)
+    for prop, val in iter_named_entries(colors) or []:
+        if val is None:
+            continue
+        r = float(getattr(val, "r", 1.0))
+        g = float(getattr(val, "g", 1.0))
+        b = float(getattr(val, "b", 1.0))
+        a = float(getattr(val, "a", 1.0))
+        out[str(prop)] = [r, g, b, a]
+    return out
+
+
+def material_palette_colors(material: Any) -> list[list[float]] | None:
+    """Extract non-white baked _PaletteColor1.._PaletteColor5 from a Unity Material (e.g. MagicalGirl prefabs)."""
+    cprops = material_color_props(material)
+    cols: list[list[float]] = []
+    for idx in range(1, 6):
+        c = cprops.get(f"_PaletteColor{idx}")
+        if c is None:
+            return None
+        cols.append(c)
+    # Only return if at least one of the 4 active channels is actually tinted (not all white)
+    if any(abs(c[ch] - 1.0) > 0.01 for c in cols[:4] for ch in range(3)):
+        return cols
+    return None
+
+
+def composite_dyed_image(base_img: Any, pattern_img: Any, palette_colors: list[list[float]]) -> Any:
+    """
+    Composite a HKIA dyeable _BaseMap (_C) texture with its RGBA _PatternMap (_P) mask and 4-channel dye palette:
+      R -> palette[0], G -> palette[1], B -> palette[2], (1 - A) -> palette[3], remainder -> un-tinted base.
+    Uses C-accelerated Pillow ImageChops + LUTs (~5-15ms per texture, zero numpy dependency).
+    """
+    from PIL import Image, ImageChops
+
+    base_rgba = base_img.convert("RGBA")
+    pat_rgba = pattern_img.convert("RGBA")
+    if pat_rgba.size != base_rgba.size:
+        pat_rgba = pat_rgba.resize(base_rgba.size, Image.Resampling.BILINEAR)
+
+    p_r, p_g, p_b, p_a = pat_rgba.split()
+    w1 = p_r
+    w2 = p_g
+    w3 = p_b
+    w4 = ImageChops.invert(p_a)
+    w_sum = ImageChops.add(ImageChops.add(w1, w2), ImageChops.add(w3, w4))
+    w0 = ImageChops.invert(w_sum)
+
+    b_r, b_g, b_b, b_a = base_rgba.split()
+    base_chans = (b_r, b_g, b_b)
+    weights = (w1, w2, w3, w4)
+
+    out_chans = []
+    for ch in range(3):
+        tint = w0
+        for w_img, pal_rgba in zip(weights, palette_colors[:4]):
+            cv = max(0.0, min(1.0, float(pal_rgba[ch])))
+            lut = [min(255, int(round(v * cv))) for v in range(256)]
+            tint = ImageChops.add(tint, w_img.point(lut))
+        out_chans.append(ImageChops.multiply(base_chans[ch], tint))
+
+    return Image.merge("RGBA", (out_chans[0], out_chans[1], out_chans[2], b_a))
 
 
 def find_first_color_texture_in_bundle(env: Any) -> tuple[Any | None, int]:
@@ -412,8 +522,8 @@ class GltfBuilder:
         self.skins: list[dict[str, Any]] = []
         self.animations: list[dict[str, Any]] = []
 
-        self.texture_cache: dict[tuple[str, int], dict[str, Any]] = {}
-        self.material_cache: dict[tuple[str, int], int] = {}
+        self.texture_cache: dict[tuple[Any, ...], dict[str, Any]] = {}
+        self.material_cache: dict[tuple[Any, ...], int] = {}
 
         # Skeleton bookkeeping
         self.bone_name_to_node: dict[str, int] = {}
@@ -589,11 +699,25 @@ class GltfBuilder:
 
         visit(0, ident)
 
-    def register_texture(self, tex_data: Any, path_id: int) -> dict[str, Any] | None:
+    def register_texture(
+        self,
+        tex_data: Any,
+        path_id: int,
+        *,
+        pattern_tex: Any | None = None,
+        palette_colors: list[list[float]] | None = None,
+        dye_tag: str | None = None,
+    ) -> dict[str, Any] | None:
         if tex_data is None:
             return None
         tname = getattr(tex_data, "m_Name", "") or f"texture_{path_id}"
-        cache_key = (tname, path_id)
+        apply_dye = bool(pattern_tex is not None and palette_colors and len(palette_colors) >= 4)
+        palette_sig = (
+            tuple(tuple(round(float(v), 3) for v in c[:4]) for c in palette_colors[:4])
+            if apply_dye and palette_colors is not None
+            else ()
+        )
+        cache_key = (tname, path_id, palette_sig)
         if cache_key in self.texture_cache:
             return self.texture_cache[cache_key]
 
@@ -601,7 +725,15 @@ class GltfBuilder:
         if image is None:
             return None
 
-        filename = f"{safe_name(tname)}.png"
+        display_tname = tname
+        if apply_dye and palette_colors is not None:
+            pat_image = getattr(pattern_tex, "image", None)
+            if pat_image is not None:
+                image = composite_dyed_image(image, pat_image, palette_colors)
+                suffix = safe_name(dye_tag or "dyed")
+                display_tname = f"{tname}_{suffix}"
+
+        filename = f"{safe_name(display_tname)}.png"
         out_path = self.textures_dir / filename
         out_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -616,13 +748,14 @@ class GltfBuilder:
 
         bv_idx = self.add_buffer_view(png_bytes)
         img_idx = len(self.images)
-        self.images.append({"bufferView": bv_idx, "mimeType": "image/png", "name": tname})
+        self.images.append({"bufferView": bv_idx, "mimeType": "image/png", "name": display_tname})
         tex_idx = len(self.textures)
-        self.textures.append({"sampler": 0, "source": img_idx, "name": tname})
+        self.textures.append({"sampler": 0, "source": img_idx, "name": display_tname})
 
         info = {
-            "name": tname,
+            "name": display_tname,
             "path_id": path_id,
+            "palette_sig": palette_sig,
             "file": filename,
             "texture_index": tex_idx,
             "has_transparency": has_transparency,
@@ -639,10 +772,14 @@ class GltfBuilder:
         fallback_name: str = "material",
         override_texture: tuple[Any | None, int] | None = None,
         force_blend: bool = False,
+        palette_colors: list[list[float]] | None = None,
+        dye_tag: str | None = None,
+        fallback_pattern_tex: Any | None = None,
     ) -> tuple[int, dict[str, Any]]:
         mat_name = (getattr(material, "m_Name", "") or fallback_name) if material is not None else fallback_name
         tex_data: Any | None = None
         tex_pid = 0
+        pat_tex: Any | None = None
 
         if override_texture is not None and override_texture[0] is not None:
             tex_data, tex_pid = override_texture
@@ -651,23 +788,73 @@ class GltfBuilder:
             if tex_data is not None and (getattr(tex_data, "m_Name", "") or "").startswith("Default"):
                 tex_data = None
                 tex_pid = 0
+            pat_tex, _ = material_pattern_texture(material, self.resolver)
 
-        tex_info = self.register_texture(tex_data, tex_pid) if tex_data is not None else None
-        cache_key = (f"{mat_name}:{int(force_blend)}", tex_info["path_id"] if tex_info else 0)
+        if pat_tex is None and fallback_pattern_tex is not None and tex_data is not None:
+            pat_tex = fallback_pattern_tex
+
+        effective_palette = palette_colors
+        if effective_palette is None and material is not None:
+            effective_palette = material_palette_colors(material)
+
+        tex_info = (
+            self.register_texture(
+                tex_data,
+                tex_pid,
+                pattern_tex=pat_tex,
+                palette_colors=effective_palette,
+                dye_tag=dye_tag,
+            )
+            if tex_data is not None
+            else None
+        )
+        palette_sig = tex_info["palette_sig"] if tex_info else ()
+        cache_key = (f"{mat_name}:{int(force_blend)}", tex_info["path_id"] if tex_info else 0, palette_sig)
         if cache_key in self.material_cache:
             return self.material_cache[cache_key], {"name": mat_name, "texture": tex_info["name"] if tex_info else None}
+
+        cprops = material_color_props(material)
+        fprops = material_float_props(material)
+        base_col = cprops.get("_BaseColor")
+        is_unity_transparent = bool(
+            fprops.get("_Surface", 0.0) >= 0.5
+            or fprops.get("_DstBlend", 0.0) > 0.5
+            or (getattr(material, "m_CustomRenderQueue", -1) or -1) >= 2600
+        )
+        is_unity_cutout = bool(not is_unity_transparent and fprops.get("_AlphaClip", 0.0) >= 0.5)
+        has_explicit_surface_flag = "_Surface" in fprops
 
         mat_json: dict[str, Any] = {
             "name": mat_name,
             "pbrMetallicRoughness": {"metallicFactor": 0.0, "roughnessFactor": 0.92},
             "doubleSided": True,
         }
-        if tex_info is not None:
+        if "lens_clear" in mat_name.lower() or mat_name.lower().endswith("_lens"):
+            mat_json["pbrMetallicRoughness"]["baseColorFactor"] = [0.85, 0.94, 1.0, 0.32]
+            mat_json["alphaMode"] = "BLEND"
+        elif tex_info is not None:
             mat_json["pbrMetallicRoughness"]["baseColorTexture"] = {"index": tex_info["texture_index"]}
-            if force_blend or tex_info["has_transparency"]:
+            if base_col is not None and base_col[3] < 0.95:
+                mat_json["pbrMetallicRoughness"]["baseColorFactor"] = [
+                    round(max(0.0, min(1.0, v)), 4) for v in base_col
+                ]
+                mat_json["alphaMode"] = "BLEND"
+            elif force_blend or is_unity_transparent:
+                mat_json["alphaMode"] = "BLEND"
+            elif is_unity_cutout:
+                mat_json["alphaMode"] = "MASK"
+                mat_json["alphaCutoff"] = round(float(fprops.get("_Cutoff", 0.5)), 4)
+            elif not has_explicit_surface_flag and tex_info["has_transparency"]:
                 mat_json["alphaMode"] = "BLEND"
         else:
-            mat_json["pbrMetallicRoughness"]["baseColorFactor"] = [0.95, 0.95, 0.95, 1.0]
+            if base_col is not None:
+                mat_json["pbrMetallicRoughness"]["baseColorFactor"] = [
+                    round(max(0.0, min(1.0, v)), 4) for v in base_col
+                ]
+                if base_col[3] < 0.95:
+                    mat_json["alphaMode"] = "BLEND"
+            else:
+                mat_json["pbrMetallicRoughness"]["baseColorFactor"] = [0.95, 0.95, 0.95, 1.0]
 
         mat_idx = len(self.materials)
         self.materials.append(mat_json)
@@ -827,6 +1014,18 @@ class GltfBuilder:
         self.total_triangles += tri_count
         return mesh_idx, len(vertices), tri_count, actually_skinned
 
+    def _shared_pattern_map(self, materials: list[Any]) -> dict[int, Any]:
+        """Map _BaseMap path_id -> _PatternMap Texture2D across sibling materials on a mesh (e.g. CCourtFairyDress translucent/iridescent layers)."""
+        shared: dict[int, Any] = {}
+        for mat in materials or []:
+            if mat is None:
+                continue
+            _, bpid = material_base_texture(mat, self.resolver)
+            pat, _ = material_pattern_texture(mat, self.resolver)
+            if bpid and pat is not None and bpid not in shared:
+                shared[bpid] = pat
+        return shared
+
     def add_skinned_part(
         self,
         part_name: str,
@@ -835,12 +1034,23 @@ class GltfBuilder:
         materials: list[Any],
         *,
         override_texture: tuple[Any | None, int] | None = None,
+        palette_colors: list[list[float]] | None = None,
+        dye_tag: str | None = None,
     ) -> None:
         mesh_name = getattr(mesh, "m_Name", "") or part_name
+        shared_pat = self._shared_pattern_map(materials)
         mat_indices: list[int] = []
         mat_summaries: list[dict[str, Any]] = []
         for idx, mat in enumerate(materials or [None]):
-            mi, ms = self.register_material(mat, fallback_name=f"{part_name}_mat_{idx}", override_texture=override_texture)
+            _, bpid = material_base_texture(mat, self.resolver) if mat is not None else (None, 0)
+            mi, ms = self.register_material(
+                mat,
+                fallback_name=f"{part_name}_mat_{idx}",
+                override_texture=override_texture,
+                palette_colors=palette_colors,
+                dye_tag=dye_tag,
+                fallback_pattern_tex=shared_pat.get(bpid),
+            )
             mat_indices.append(mi)
             mat_summaries.append(ms)
 
@@ -926,6 +1136,153 @@ class GltfBuilder:
             }
         )
 
+    def add_mounted_skinned_accessory(
+        self,
+        part_name: str,
+        mesh: Any,
+        bone_pptrs: list[Any],
+        materials: list[Any],
+        *,
+        parent_node_idx: int,
+        mount: dict[str, Any],
+        palette_colors: list[list[float]] | None = None,
+        dye_tag: str | None = None,
+    ) -> None:
+        """
+        Mount a self-contained skinned BodyAccessory (e.g. cape or butterfly wings with its own local `jnt_root`)
+        under `parent_node_idx` (typically `jnt_torso`) using BodyShape mount offsets without colliding with
+        the character's ground-level `jnt_root`.
+        """
+        mesh_name = getattr(mesh, "m_Name", "") or part_name
+        shared_pat = self._shared_pattern_map(materials)
+        mat_indices: list[int] = []
+        mat_summaries: list[dict[str, Any]] = []
+        for idx, mat in enumerate(materials or [None]):
+            _, bpid = material_base_texture(mat, self.resolver) if mat is not None else (None, 0)
+            mi, ms = self.register_material(
+                mat,
+                fallback_name=f"{part_name}_mat_{idx}",
+                palette_colors=palette_colors,
+                dye_tag=dye_tag,
+                fallback_pattern_tex=shared_pat.get(bpid),
+            )
+            mat_indices.append(mi)
+            mat_summaries.append(ms)
+
+        bind_poses = list(getattr(mesh, "m_BindPose", []) or [])
+        can_skin = bool(bind_poses and len(bone_pptrs) > 0 and len(bind_poses) >= len(bone_pptrs))
+        skin_mode: Any = ("rigid" if len(bone_pptrs) == 1 else True) if can_skin else False
+        mesh_idx, vcount, tcount, actually_skinned = self.add_mesh_geometry(mesh, mat_indices, skinned=skin_mode, mesh_label=mesh_name)
+        can_skin = bool(can_skin and actually_skinned)
+
+        mount_idx = self.add_node(
+            f"Mount_{part_name}",
+            parent_idx=parent_node_idx,
+            translation=unity_to_gltf_vec3(mount["pos"]),
+            rotation=unity_to_gltf_quat(mount["rot"]),
+            scale=mount["scale"],
+        )
+
+        if not can_skin:
+            self.add_node(part_name, parent_idx=mount_idx, mesh=mesh_idx)
+            self.recompute_world_matrices()
+            print(f"  + mounted static bodyaccessory '{part_name}' ({mesh_name}, mount={mount.get('group', '?')})")
+            self.parts_metadata.append(
+                {
+                    "part_name": part_name,
+                    "mesh_name": mesh_name,
+                    "skinned": False,
+                    "vertex_count": vcount,
+                    "triangle_count": tcount,
+                    "materials": mat_summaries,
+                }
+            )
+            return
+
+        # Build isolated local bone subtree under mount_idx (never touching self.bone_name_to_node!)
+        skin_tag = len(self.skins)
+        bone_tr_by_pid: dict[int, Any] = {}
+        ordered_pids: list[int] = []
+        for bp in bone_pptrs:
+            pid = pptr_path_id(bp)
+            tr = self.resolver.read_pptr(bp, {"Transform"})
+            if pid and tr is not None:
+                bone_tr_by_pid[pid] = tr
+            ordered_pids.append(pid)
+
+        local_nodes: dict[int, int] = {}
+        local_world_in_mount: dict[int, list[list[float]]] = {}
+        ident = [[1.0 if r == c else 0.0 for c in range(4)] for r in range(4)]
+
+        def ensure_local_bone(tr_pid: int) -> int:
+            if tr_pid in local_nodes:
+                return local_nodes[tr_pid]
+            tr = bone_tr_by_pid.get(tr_pid)
+            if tr is None:
+                return mount_idx
+            father_pid = pptr_path_id(getattr(tr, "m_Father", None))
+            if father_pid and father_pid in bone_tr_by_pid and father_pid != tr_pid:
+                p_node = ensure_local_bone(father_pid)
+                p_world = local_world_in_mount[father_pid]
+            else:
+                p_node = mount_idx
+                p_world = ident
+            go = self.resolver.read_pptr(getattr(tr, "m_GameObject", None), {"GameObject"})
+            bname = (getattr(go, "m_Name", "") if go is not None else "") or f"bone_{tr_pid}"
+            lp = unity_to_gltf_vec3(vec3_from_obj(getattr(tr, "m_LocalPosition", None), (0.0, 0.0, 0.0)))
+            lr = unity_to_gltf_quat(quat_from_obj(getattr(tr, "m_LocalRotation", None)))
+            ls = vec3_from_obj(getattr(tr, "m_LocalScale", None), (1.0, 1.0, 1.0))
+            node_idx = self.add_node(f"acc{skin_tag}_{bname}", parent_idx=p_node, translation=lp, rotation=lr, scale=ls)
+            local_nodes[tr_pid] = node_idx
+            local_world_in_mount[tr_pid] = _mul_rows(p_world, _trs_to_rows(lp, lr, ls))
+            return node_idx
+
+        joint_node_indices: list[int] = []
+        converted_ibms: list[list[float]] = []
+        max_bind_err = 0.0
+        for tr_pid, bp in zip(ordered_pids, bind_poses[: len(ordered_pids)]):
+            j_idx = ensure_local_bone(tr_pid)
+            joint_node_indices.append(j_idx)
+            ibm = matrix_to_gltf_columns(bp)
+            converted_ibms.append(ibm)
+            lw = local_world_in_mount.get(tr_pid)
+            if lw is not None:
+                max_bind_err = max(max_bind_err, _max_identity_err(_mul_rows(lw, _cols_to_rows(ibm))))
+
+        self.recompute_world_matrices()
+        ibm_acc = self.add_accessor(
+            b"".join(struct.pack("<16f", *m) for m in converted_ibms),
+            len(converted_ibms),
+            5126,
+            "MAT4",
+        )
+        skin_idx = len(self.skins)
+        self.skins.append(
+            {
+                "name": f"skin_{part_name}",
+                "joints": joint_node_indices,
+                "inverseBindMatrices": ibm_acc,
+                "skeleton": joint_node_indices[0] if joint_node_indices else mount_idx,
+            }
+        )
+        self.add_node(part_name, parent_idx=0, mesh=mesh_idx, skin=skin_idx)
+        print(
+            f"  + mounted bodyaccessory '{part_name}' ({mesh_name}): {vcount} verts, {tcount} tris, "
+            f"{len(joint_node_indices)} local bones, mount={mount.get('group', '?')}, bind_err={max_bind_err:.4f}"
+        )
+        self.parts_metadata.append(
+            {
+                "part_name": part_name,
+                "mesh_name": mesh_name,
+                "skinned": True,
+                "vertex_count": vcount,
+                "triangle_count": tcount,
+                "bone_count": len(joint_node_indices),
+                "max_bind_err": round(max_bind_err, 5),
+                "materials": mat_summaries,
+            }
+        )
+
     def add_static_attachment(
         self,
         node_name: str,
@@ -939,16 +1296,23 @@ class GltfBuilder:
         override_texture: tuple[Any | None, int] | None = None,
         force_blend: bool = False,
         emote_tag: str | None = None,
+        palette_colors: list[list[float]] | None = None,
+        dye_tag: str | None = None,
     ) -> int:
         mesh_name = getattr(mesh, "m_Name", "") or node_name
+        shared_pat = self._shared_pattern_map(materials)
         mat_indices: list[int] = []
         mat_summaries: list[dict[str, Any]] = []
         for idx, mat in enumerate(materials or [None]):
+            _, bpid = material_base_texture(mat, self.resolver) if mat is not None else (None, 0)
             mi, ms = self.register_material(
                 mat,
                 fallback_name=f"{node_name}_mat_{idx}",
                 override_texture=override_texture,
                 force_blend=force_blend,
+                palette_colors=palette_colors,
+                dye_tag=dye_tag,
+                fallback_pattern_tex=shared_pat.get(bpid),
             )
             mat_indices.append(mi)
             mat_summaries.append(ms)
@@ -1291,6 +1655,354 @@ def _collect_and_embed_animations(
     return embedded_meta
 
 
+def _is_vfx_or_helper_name(name: str) -> bool:
+    low = (name or "").lower()
+    return any(tok in low for tok in ("_vfx", "vfx_", "glowblocker", "particle", "collider", "blobshadow", "sparkle"))
+
+
+def _resolve_accessory_mount(head_mounts: dict[str, Any], slot: str, *candidate_names: str) -> dict[str, Any]:
+    acc_map = head_mounts.get("accessory_mounts", {})
+    for cand in candidate_names:
+        if not cand:
+            continue
+        low = cand.strip().lower()
+        if low in acc_map:
+            return acc_map[low]
+        # Try stripping Shared_HeadAccessory_ / Shared_FaceAccessory_ prefix
+        for pref in ("shared_headaccessory_", "shared_headaccesory_", "shared_faceaccessory_"):
+            if low.startswith(pref):
+                stripped = low[len(pref) :]
+                if stripped in acc_map:
+                    return acc_map[stripped]
+                # Also try typo variant
+                alt = "shared_headaccessory_" + stripped
+                if alt in acc_map:
+                    return acc_map[alt]
+    if slot == "faceaccessory" and "face_default" in head_mounts:
+        return head_mounts["face_default"]
+    if "head_default" in head_mounts:
+        return head_mounts["head_default"]
+    return {"pos": [0.0, 0.0, 0.0], "rot": [0.5, -0.5, 0.5, 0.5], "scale": [1.0, 1.0, 1.0], "group": "fallback"}
+
+
+BODY_SHAPE_OVERRIDES: dict[str, str] = {
+    "cinnamoroll": "MiniStyle_BodyShape_Cinnamoroll",
+    "keroppi": "MiniStyle_BodyShape_Keroppi",
+    "pochacco": "MiniStyle_BodyShape_Pochacco",
+    "hellokitty": "BasicStyle_BodyShape_HelloKitty",
+    "mymelody": "BasicStyle_BodyShape_MyMelody",
+    "chococat": "BasicStyle_BodyShape_Chococat",
+    "retsuko": "BasicStyle_BodyShape_Retsuko",
+    "kiki": "BasicStyle_BodyShape_KikiLala",
+    "lala": "BasicStyle_BodyShape_KikiLala",
+    "badtzmaru": "BadtzStyle_BodyShape_Badtz",
+    "pompompurin": "ChonkStyle_BodyShape_Pompompurin",
+    "hangyodon": "ChonkStyle_BodyShape_Hangyodon",
+    "aggretsuko": "AggretsukoStyle_BodyShape_Aggretsuko",
+    "tophat": "TophatStyle_Head_Default",
+}
+
+
+def _load_body_mounts(resolver: BundleResolver, char_key: str, style: str) -> dict[str, Any]:
+    style_prefix = STYLE_ASSET_PREFIX.get(style, "")
+    candidates: list[str] = []
+    if char_key in BODY_SHAPE_OVERRIDES:
+        candidates.append(BODY_SHAPE_OVERRIDES[char_key])
+    if style_prefix:
+        candidates.append(f"{style_prefix}BodyShape_Default")
+    candidates.append("BasicStyle_BodyShape_Default")
+    try:
+        env_np = resolver.load_bundle("networkedprototypes")
+    except FileNotFoundError:
+        return {"accessory_mounts": {}}
+    return parse_body_mount_table(env_np, candidates)
+
+
+def _resolve_body_accessory_mount(body_mounts: dict[str, Any], *candidate_names: str) -> dict[str, Any]:
+    acc_map = body_mounts.get("accessory_mounts", {})
+    for cand in candidate_names:
+        if not cand:
+            continue
+        low = cand.strip().lower()
+        if low in acc_map:
+            return acc_map[low]
+        for pref in ("shared_bodyaccessory_",):
+            if low.startswith(pref):
+                stripped = low[len(pref) :]
+                if stripped in acc_map:
+                    return acc_map[stripped]
+    if "body_default" in body_mounts:
+        return body_mounts["body_default"]
+    return {"pos": [0.004, 0.174, 0.0], "rot": [0.5, -0.5, 0.5, 0.5], "scale": [1.0, 1.0, 1.0], "group": "fallback"}
+
+
+def _is_local_accessory_skeleton(bone_pptrs: list[Any], resolver: BundleResolver) -> bool:
+    """True when a BodyAccessory carries its own mini bone chain (e.g. jnt_root -> jnt_cape_A..C or wings) rather than full body bones."""
+    if not bone_pptrs or len(bone_pptrs) > 16:
+        return False
+    names: set[str] = set()
+    for bp in bone_pptrs:
+        tr = resolver.read_pptr(bp, {"Transform"})
+        if tr is None:
+            continue
+        go = resolver.read_pptr(getattr(tr, "m_GameObject", None), {"GameObject"})
+        if go is not None:
+            names.add(getattr(go, "m_Name", "") or "")
+    if not names:
+        return False
+    # Full-character clothing uses jnt_hips / jnt_spine / jnt_torso / jnt_l_upperArm etc.
+    character_body_bones = {"jnt_hips", "jnt_spine", "jnt_torso", "jnt_l_upperArm", "jnt_r_upperArm", "jnt_l_thigh", "jnt_r_thigh"}
+    return "jnt_root" in names and not bool(names & character_body_bones)
+
+
+def _attach_outfit_piece(
+    builder: GltfBuilder,
+    resolver: BundleResolver,
+    piece: dict[str, Any],
+    head_mounts: dict[str, Any],
+    body_mounts: dict[str, Any] | None = None,
+) -> None:
+    """Attach a resolved outfit piece (FullBody, Shirt, Pants, BodyAccessory, HeadAccessory, FaceAccessory)."""
+    slot = piece.get("slot", "other")
+    asset_name = piece.get("asset_name", "")
+    bname = piece.get("bundle", "")
+    prefab_go_pid = int(piece.get("prefab_go_pid", 0) or 0)
+    palette_colors = piece.get("palette_colors")
+    dye_tag = piece.get("dye_name") or (f"dye{piece['dye_id']}" if piece.get("dye_id") else None)
+    if not bname:
+        return
+
+    env = resolver.load_bundle(bname)
+    scene = BundleSceneIndex(env)
+
+    # Locate the exact prefab root Transform from AssetBundle.m_Container (avoids duplicate raw FBX Lit renderers!)
+    root_t_pid = scene.go_to_transform.get(prefab_go_pid) if prefab_go_pid else None
+    if root_t_pid is None and asset_name:
+        root_t_pid = scene.find_transform_by_name(asset_name)
+    desc_gos = scene.collect_descendant_go_pids(root_t_pid) if root_t_pid is not None else None
+
+    if slot in ("headaccessory", "faceaccessory"):
+        head_idx = builder.bone_name_to_node.get("jnt_head", 0)
+
+        # Collect MeshRenderers under the prefab root (or non-Lit MeshRenderers if no root found)
+        mr_by_go: dict[int, Any] = {}
+        for _, mr in scene.mrs:
+            gpid = pptr_path_id(mr.m_GameObject)
+            if desc_gos is not None and gpid not in desc_gos:
+                continue
+            mr_by_go[gpid] = mr
+
+        if not mr_by_go and desc_gos is not None:
+            # Fallback if prefab_go_pid pointed to a MonoBehaviour instead of the GameObject
+            for _, mr in scene.mrs:
+                mats = [resolver.read_pptr(mp, {"Material"}) for mp in getattr(mr, "m_Materials", []) or []]
+                if any(m is not None and (getattr(m, "m_Name", "") or "") not in GENERIC_MATERIAL_NAMES for m in mats):
+                    mr_by_go[pptr_path_id(mr.m_GameObject)] = mr
+
+        if not mr_by_go:
+            print(f"  ! WARNING: no MeshRenderer found for {slot} '{asset_name}' in {bname}")
+            return
+
+        # Inspect first mesh name for mount table lookup (handles recolors like SpookyCinnamoroll -> SpookyLaceBow)
+        first_mesh_name = ""
+        for gpid in mr_by_go:
+            mf = scene.go_to_mf.get(gpid)
+            if mf is not None:
+                m = resolver.read_pptr(mf.m_Mesh, {"Mesh"})
+                if m is not None:
+                    first_mesh_name = getattr(m, "m_Name", "") or ""
+                    break
+
+        mount = _resolve_accessory_mount(head_mounts, slot, asset_name, first_mesh_name, piece.get("piece_name", ""))
+        mount_idx = builder.add_node(
+            f"Outfit_{slot}_{asset_name}",
+            parent_idx=head_idx,
+            translation=unity_to_gltf_vec3(mount["pos"]),
+            rotation=unity_to_gltf_quat(mount["rot"]),
+            scale=mount["scale"],
+        )
+
+        attached = 0
+        if root_t_pid is not None and desc_gos is not None and any(g in desc_gos for g in mr_by_go):
+            def attach_sub(t_pid: int, parent_idx: int, is_root: bool) -> None:
+                nonlocal attached
+                tr = scene.transforms.get(t_pid)
+                if tr is None:
+                    return
+                gpid = pptr_path_id(tr.m_GameObject)
+                gname = scene.go_names.get(gpid, "") or asset_name
+                if _is_vfx_or_helper_name(gname):
+                    return
+                if is_root:
+                    lp, lr, ls = [0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0], [1.0, 1.0, 1.0]
+                else:
+                    lp = unity_to_gltf_vec3(vec3_from_obj(getattr(tr, "m_LocalPosition", None), (0.0, 0.0, 0.0)))
+                    lr = unity_to_gltf_quat(quat_from_obj(getattr(tr, "m_LocalRotation", None)))
+                    ls = vec3_from_obj(getattr(tr, "m_LocalScale", None), (1.0, 1.0, 1.0))
+
+                mr = mr_by_go.get(gpid)
+                mf = scene.go_to_mf.get(gpid)
+                if mr is not None and mf is not None:
+                    mesh = resolver.read_pptr(mf.m_Mesh, {"Mesh"})
+                    if mesh is not None and not _is_vfx_or_helper_name(getattr(mesh, "m_Name", "")):
+                        mats = [resolver.read_pptr(mp, {"Material"}) for mp in getattr(mr, "m_Materials", []) or []]
+                        cur_idx = builder.add_static_attachment(
+                            gname,
+                            mesh,
+                            mats,
+                            parent_node_idx=parent_idx,
+                            translation=lp,
+                            rotation=lr,
+                            scale=ls,
+                            palette_colors=palette_colors,
+                            dye_tag=dye_tag,
+                        )
+                        attached += 1
+                    else:
+                        cur_idx = builder.add_node(gname, parent_idx=parent_idx, translation=lp, rotation=lr, scale=ls)
+                else:
+                    cur_idx = builder.add_node(gname, parent_idx=parent_idx, translation=lp, rotation=lr, scale=ls)
+
+                for cpid in scene.children.get(t_pid, []):
+                    attach_sub(cpid, cur_idx, False)
+
+            attach_sub(root_t_pid, mount_idx, True)
+        else:
+            for gpid, mr in mr_by_go.items():
+                mf = scene.go_to_mf.get(gpid)
+                if mf is None:
+                    continue
+                mesh = resolver.read_pptr(mf.m_Mesh, {"Mesh"})
+                if mesh is None or _is_vfx_or_helper_name(getattr(mesh, "m_Name", "")):
+                    continue
+                mats = [resolver.read_pptr(mp, {"Material"}) for mp in getattr(mr, "m_Materials", []) or []]
+                gname = scene.go_names.get(gpid, "") or getattr(mesh, "m_Name", "") or asset_name
+                builder.add_static_attachment(
+                    gname,
+                    mesh,
+                    mats,
+                    parent_node_idx=mount_idx,
+                    palette_colors=palette_colors,
+                    dye_tag=dye_tag,
+                )
+                attached += 1
+
+        dye_note = f", dye={dye_tag}" if dye_tag else ""
+        print(f"  + outfit {slot} '{asset_name}' ({attached} mesh(es), mount={mount.get('group', '?')}{dye_note})")
+        return
+
+    # Skinned clothing & body accessories (fullbody, shirt, pants, bodyaccessory)
+    added = 0
+    seen_meshes: set[str] = set()
+    torso_idx = (
+        builder.bone_name_to_node.get("jnt_torso")
+        or builder.bone_name_to_node.get("jnt_spine")
+        or builder.bone_name_to_node.get("jnt_hips")
+        or 0
+    )
+
+    def _emit_skinned_or_mounted(part_label: str, mesh: Any, bones: list[Any], mats: list[Any], mname: str) -> None:
+        if slot == "bodyaccessory" and _is_local_accessory_skeleton(bones, resolver):
+            mount = _resolve_body_accessory_mount(body_mounts or {}, asset_name, mname, piece.get("piece_name", ""))
+            builder.add_mounted_skinned_accessory(
+                part_label,
+                mesh,
+                bones,
+                mats,
+                parent_node_idx=torso_idx,
+                mount=mount,
+                palette_colors=palette_colors,
+                dye_tag=dye_tag,
+            )
+        elif slot == "bodyaccessory" and not bones and not getattr(mesh, "m_BindPose", None):
+            mount = _resolve_body_accessory_mount(body_mounts or {}, asset_name, mname, piece.get("piece_name", ""))
+            builder.add_static_attachment(
+                part_label,
+                mesh,
+                mats,
+                parent_node_idx=torso_idx,
+                translation=unity_to_gltf_vec3(mount["pos"]),
+                rotation=unity_to_gltf_quat(mount["rot"]),
+                scale=mount["scale"],
+                palette_colors=palette_colors,
+                dye_tag=dye_tag,
+            )
+            print(f"  + mounted static bodyaccessory '{part_label}' ({mname}, mount={mount.get('group', '?')})")
+        else:
+            builder.add_skinned_part(
+                part_label,
+                mesh,
+                bones,
+                mats,
+                palette_colors=palette_colors,
+                dye_tag=dye_tag,
+            )
+
+    # 1. Check SkinnedMeshRenderers under prefab root first
+    for _, smr in scene.smrs:
+        gpid = pptr_path_id(smr.m_GameObject)
+        if desc_gos is not None and gpid not in desc_gos:
+            continue
+        gname = scene.go_names.get(gpid, "") or asset_name
+        mesh = resolver.read_pptr(smr.m_Mesh, {"Mesh"})
+        if mesh is None:
+            continue
+        mname = getattr(mesh, "m_Name", "") or ""
+        if _is_vfx_or_helper_name(gname) or _is_vfx_or_helper_name(mname) or mname in seen_meshes:
+            continue
+        mats = [resolver.read_pptr(mp, {"Material"}) for mp in getattr(smr, "m_Materials", []) or []]
+        if all(m is None or (getattr(m, "m_Name", "") or "") in GENERIC_MATERIAL_NAMES for m in mats):
+            # Prefer a non-generic MeshRenderer material on the same prefab if present
+            alt_mr = next((mr for _, mr in scene.mrs if desc_gos is None or pptr_path_id(mr.m_GameObject) in desc_gos), None)
+            if alt_mr is not None:
+                alt_mats = [resolver.read_pptr(mp, {"Material"}) for mp in getattr(alt_mr, "m_Materials", []) or []]
+                if any(m is not None and (getattr(m, "m_Name", "") or "") not in GENERIC_MATERIAL_NAMES for m in alt_mats):
+                    mats = alt_mats
+        seen_meshes.add(mname)
+        _emit_skinned_or_mounted(f"outfit_{slot}_{mname}", mesh, list(getattr(smr, "m_Bones", []) or []), mats, mname)
+        added += 1
+
+    # 2. Check wrapper MeshRenderers under prefab root (standard HKIA pattern: prefab MeshFilter+MeshRenderer wraps FBX SkinnedMeshRenderer)
+    for _, mr in scene.mrs:
+        gpid = pptr_path_id(mr.m_GameObject)
+        if desc_gos is not None and gpid not in desc_gos:
+            continue
+        mf = scene.go_to_mf.get(gpid)
+        if mf is None:
+            continue
+        mesh = resolver.read_pptr(mf.m_Mesh, {"Mesh"})
+        if mesh is None:
+            continue
+        mname = getattr(mesh, "m_Name", "") or ""
+        gname = scene.go_names.get(gpid, "") or asset_name
+        if _is_vfx_or_helper_name(gname) or _is_vfx_or_helper_name(mname) or mname in seen_meshes:
+            continue
+        prefab_mats = [resolver.read_pptr(mp, {"Material"}) for mp in getattr(mr, "m_Materials", []) or []]
+        # Find matching SkinnedMeshRenderer in this bundle or external mesh bundle to get m_Bones!
+        bones: list[Any] = []
+        ext_bundle = resolver.resolve_external_bundle_name(mf.m_Mesh)
+        search_bundles = [bname] + ([ext_bundle] if ext_bundle and ext_bundle != bname else [])
+        for sb in search_bundles:
+            res = _find_smr_for_mesh_name(sb, mname, resolver)
+            if res is not None and res[2]:
+                bones = res[2]
+                break
+        seen_meshes.add(mname)
+        _emit_skinned_or_mounted(f"outfit_{slot}_{mname}", mesh, bones, prefab_mats, mname)
+        added += 1
+
+    # 3. Fallback: search bundle by asset_name directly (e.g. definitions bundle where prefab_go_pid wasn't set)
+    if added == 0 and asset_name:
+        res = _find_smr_for_mesh_name(bname, asset_name, resolver)
+        if res is not None:
+            mesh, _, bones, mats = res
+            _emit_skinned_or_mounted(f"outfit_{slot}_{asset_name}", mesh, bones, mats, asset_name)
+            added += 1
+
+    if added == 0:
+        print(f"  ! WARNING: could not attach {slot} '{asset_name}' from {bname}")
+
+
 def extract_catalog_character(
     char_key: str,
     resolver: BundleResolver,
@@ -1298,20 +2010,46 @@ def extract_catalog_character(
     slug_override: str | None = None,
     outfit: str = "default",
     max_clips: int = 16,
+    npc_outfits: dict[str, list[dict[str, Any]]] | None = None,
 ) -> dict[str, Any]:
     spec = CHARACTER_CATALOG[char_key]
-    display_name = spec["display_name"]
-    if outfit == "magical":
-        display_name = f"{display_name} (Magical Girl)"
-    slug = safe_name((slug_override or (f"{char_key}_magical" if outfit == "magical" else char_key)).lower())
+    all_outfits = npc_outfits if npc_outfits is not None else load_or_build_npc_outfits(resolver)
+    char_outfit_list = all_outfits.get(char_key, [])
+
+    # Support legacy --outfit magical alias -> ww_magical if present in NPC outfits
+    outfit_id = outfit.strip().lower()
+    if outfit_id == "magical" and any(o["id"] == "ww_magical" for o in char_outfit_list):
+        outfit_id = "ww_magical"
+
+    resolved_outfit = next((o for o in char_outfit_list if o["id"] == outfit_id), None)
+    use_custom_outfit = bool(outfit_id != "default" and resolved_outfit is not None)
+    use_legacy_magical = bool(outfit_id == "magical" and not use_custom_outfit)
+
+    outfit_label = resolved_outfit["label"] if resolved_outfit else format_outfit_label(outfit_id)
+    display_name = spec["display_name"] if outfit_id == "default" else f"{spec['display_name']} ({outfit_label})"
+    default_slug = char_key if outfit_id == "default" else f"{char_key}__{outfit_id}"
+    slug = safe_name((slug_override or default_slug).lower())
 
     out_dir = EXTRACTED / "characters" / slug
     out_dir.mkdir(parents=True, exist_ok=True)
     if (out_dir / "textures").is_dir():
         shutil.rmtree(out_dir / "textures")
 
-    print(f"\n=== Extracting {display_name} ({char_key}, style={spec['style']}, outfit={outfit}) ===")
+    print(f"\n=== Extracting {display_name} ({char_key}, style={spec['style']}, outfit={outfit_id}) ===")
     builder = GltfBuilder(out_dir, resolver)
+
+    # Load full HeadDefinition mount table (Eye, Mouth, HeadDefault, FaceDefault, + all per-hat overrides!)
+    head_mounts: dict[str, Any] = {}
+    if spec.get("head_def_bundle"):
+        hd_env = resolver.load_bundle(spec["head_def_bundle"])
+        head_mounts = parse_head_mount_table(hd_env, spec.get("head_def_name"))
+
+    # Load BodyShape mount table (BodyDefault + per-cape/wings overrides under jnt_torso)
+    body_mounts = _load_body_mounts(resolver, char_key, spec["style"]) if use_custom_outfit else {"accessory_mounts": {}}
+
+    custom_has_head_acc = bool(
+        use_custom_outfit and any(p.get("slot") == "headaccessory" for p in resolved_outfit.get("pieces", []))
+    )
 
     if "prefab_bundle" in spec:
         prefab_env = resolver.load_bundle(spec["prefab_bundle"])
@@ -1327,13 +2065,29 @@ def extract_catalog_character(
         desc_gos = prefab_scene.collect_descendant_go_pids(root_t_pid)
 
         exclude_subs = list(spec.get("exclude_go_substrings", []))
-        if outfit == "magical":
+        if use_custom_outfit:
+            # Strip ALL clothing & hat parts from the base prefab so the chosen outfit applies cleanly!
+            exclude_subs.extend(
+                [
+                    "MagicalGirl",
+                    "Shirt_Default",
+                    "Pants_Default",
+                    "FullBody_Default",
+                    "BodyAccessory_Default",
+                    "HeadDefault",
+                    "HatMount",
+                    "HeadAccessory_",
+                ]
+            )
+            if custom_has_head_acc:
+                exclude_subs.extend(["Bow", "TropicalFlower"])
+        elif use_legacy_magical:
             exclude_subs = [s for s in exclude_subs if s != "MagicalGirl"]
             exclude_subs.extend(["Shirt_Default", "Pants_Default", "FullBody_Default", "HeadAccessory_Default", "BodyAccessory_Default"])
 
         mat_overrides = spec.get("material_overrides", {})
 
-        # 1. Add all SkinnedMeshRenderers under prefab_root
+        # 1. Add base SkinnedMeshRenderers under prefab_root
         for _, smr in prefab_scene.smrs:
             go_pid = pptr_path_id(smr.m_GameObject)
             if go_pid not in desc_gos:
@@ -1375,7 +2129,7 @@ def extract_catalog_character(
                     mats = [ov_mat]
             builder.add_skinned_part(part["part_name"], mesh, bones, mats)
 
-        # 3. Add static MeshRenderers attached under jnt_head (eyes, mouth, bow, flower, hat)
+        # 3. Add static MeshRenderers attached under jnt_head (eyes, mouth, and default bow/hat when applicable)
         head_t_pid = prefab_scene.find_transform_by_name("jnt_head", under_root=root_t_pid)
         head_node_idx = builder.bone_name_to_node.get("jnt_head", 0)
         if head_t_pid is not None:
@@ -1434,6 +2188,9 @@ def extract_catalog_character(
         builder.build_skeleton_from_scene(rig_scene, jnt_root_pid)
 
         for part in spec.get("skinned_parts", []):
+            # When applying a custom outfit, keep only body/head/tail and swap out hardcoded default clothes!
+            if use_custom_outfit and part["part_name"] not in {"body", "head", "tail"}:
+                continue
             res = _find_smr_for_mesh_name(part["bundle"], part["mesh_name"], resolver)
             if res is None:
                 print(f"  ! WARNING: could not find part '{part['part_name']}' ({part['mesh_name']}) in {part['bundle']}")
@@ -1446,30 +2203,29 @@ def extract_catalog_character(
                     mats = [ov_mat]
             builder.add_skinned_part(part["part_name"], mesh, bones, mats)
 
-        # Parse HeadDefinition mounts for Eye/Mouth placement
-        mounts: dict[str, dict[str, Any]] = {}
-        if spec.get("head_def_bundle"):
-            hd_env = resolver.load_bundle(spec["head_def_bundle"])
-            mounts = parse_head_definition_mounts(hd_env, spec.get("head_def_name"))
-
-        if spec.get("eye_mesh_bundle") and (mounts.get("eye") or not spec.get("head_def_bundle")):
+        if spec.get("eye_mesh_bundle") and (head_mounts.get("eye") or not spec.get("head_def_bundle")):
             _attach_emote_mesh_bundle(
                 builder,
                 resolver,
                 kind="eye",
                 mesh_bundle_name=spec["eye_mesh_bundle"],
                 tex_bundle_name=spec.get("eye_tex_bundle"),
-                mount_transform=mounts.get("eye"),
+                mount_transform=head_mounts.get("eye"),
             )
-        if spec.get("mouth_mesh_bundle") and mounts.get("mouth"):
+        if spec.get("mouth_mesh_bundle") and head_mounts.get("mouth"):
             _attach_emote_mesh_bundle(
                 builder,
                 resolver,
                 kind="mouth",
                 mesh_bundle_name=spec["mouth_mesh_bundle"],
                 tex_bundle_name=spec.get("mouth_tex_bundle"),
-                mount_transform=mounts.get("mouth"),
+                mount_transform=head_mounts.get("mouth"),
             )
+
+    # Apply custom outfit pieces from npc_outfits.json!
+    if use_custom_outfit and resolved_outfit is not None:
+        for piece in resolved_outfit.get("pieces", []):
+            _attach_outfit_piece(builder, resolver, piece, head_mounts, body_mounts)
 
     anim_meta = _collect_and_embed_animations(builder, resolver, spec, max_clips=max_clips)
 
@@ -1483,7 +2239,8 @@ def extract_catalog_character(
         "key": char_key,
         "slug": slug,
         "style": spec["style"],
-        "outfit": outfit,
+        "outfit": outfit_id,
+        "outfit_label": outfit_label,
         "vertex_count": builder.total_vertices,
         "triangle_count": builder.total_triangles,
         "bone_count": len(builder.bone_name_to_node),
@@ -1499,10 +2256,12 @@ def extract_catalog_character(
 
     entry = {
         "name": display_name,
+        "baseName": spec["display_name"],
         "key": char_key,
         "slug": slug,
         "style": spec["style"],
-        "outfit": outfit,
+        "outfit": outfit_id,
+        "outfitLabel": outfit_label,
         "glb": f"/extracted/characters/{slug}/character.glb",
         "metadata": f"/extracted/characters/{slug}/metadata.json",
         "textureCount": len(builder.texture_cache),
@@ -1540,32 +2299,48 @@ def main() -> int:
     parser.add_argument("--all", action="store_true", help="Extract all curated characters in the catalog.")
     parser.add_argument("--list", action="store_true", help="List available characters in the catalog and exit.")
     parser.add_argument("--slug", help="Optional output slug override.")
-    parser.add_argument("--outfit", choices=("default", "magical"), default="default", help="Outfit variant for characters with a Magical Girl prefab.")
+    parser.add_argument("--outfit", default="default", help="Outfit ID to extract (e.g. default, chef, royal, spookycelebration_lolita, ww_magical). Use --list-outfits to view all.")
+    parser.add_argument("--list-outfits", action="store_true", help="List all official outfits for --name (or all characters).")
+    parser.add_argument("--all-outfits", action="store_true", help="Extract every official outfit for --name.")
     parser.add_argument("--max-clips", type=int, default=16, help="Maximum number of animation clips to embed per character.")
     parser.add_argument("--multi", action="store_true", help="(Compatibility flag — characters are always exported as full rigged multi-part GLBs.)")
     args = parser.parse_args()
 
     if args.list:
+        npc_outfits = load_or_build_npc_outfits()
         print(f"Available characters ({len(CHARACTER_CATALOG)}):")
         for key, spec in sorted(CHARACTER_CATALOG.items()):
-            has_magical = "prefab_bundle" in spec and "MagicalGirl" in spec.get("exclude_go_substrings", [])
-            tag = " [default + magical]" if has_magical else ""
-            print(f"  {key:16s}  {spec['display_name']:24s}  style={spec['style']}{tag}")
+            ocount = len(npc_outfits.get(key, []))
+            print(f"  {key:16s}  {spec['display_name']:24s}  style={spec['style']:18s}  outfits={ocount}")
+        return 0
+
+    if args.list_outfits:
+        npc_outfits = load_or_build_npc_outfits()
+        keys = [resolve_catalog_key(args.name)] if args.name else sorted(CHARACTER_CATALOG.keys())
+        for key in keys:
+            if not key:
+                raise SystemExit(f"Unknown character '{args.name}'")
+            olist = npc_outfits.get(key, [])
+            print(f"\n{CHARACTER_CATALOG[key]['display_name']} ({key}) — {len(olist)} outfit(s):")
+            for o in olist:
+                pnames = ", ".join(p["asset_name"] for p in o.get("pieces", []))
+                print(f"  {o['id']:32s}  {o['label']:32s}  [{pnames}]")
         return 0
 
     if not args.all and not args.name:
-        parser.error("Provide --name <character>, --all, or --list")
+        parser.error("Provide --name <character>, --all, --list, or --list-outfits")
 
     if not BUNDLES_ROOT.is_dir():
         raise SystemExit(f"Bundles directory not found: {BUNDLES_ROOT}")
 
     UnityPy = load_unitypy()
     resolver = BundleResolver(UnityPy)
+    npc_outfits = load_or_build_npc_outfits(resolver)
 
     if args.all:
         for key in CHARACTER_CATALOG:
             try:
-                extract_catalog_character(key, resolver, max_clips=args.max_clips)
+                extract_catalog_character(key, resolver, max_clips=args.max_clips, npc_outfits=npc_outfits)
             except Exception as exc:
                 print(f"  !! FAILED {key}: {exc}")
         return 0
@@ -1575,12 +2350,28 @@ def main() -> int:
         available = ", ".join(sorted(CHARACTER_CATALOG.keys()))
         raise SystemExit(f"Unknown character '{args.name}'. Available: {available}")
 
+    if args.all_outfits:
+        olist = npc_outfits.get(key, [{"id": "default"}])
+        for o in olist:
+            try:
+                extract_catalog_character(
+                    key,
+                    resolver,
+                    outfit=o["id"],
+                    max_clips=args.max_clips,
+                    npc_outfits=npc_outfits,
+                )
+            except Exception as exc:
+                print(f"  !! FAILED {key} outfit={o['id']}: {exc}")
+        return 0
+
     extract_catalog_character(
         key,
         resolver,
         slug_override=args.slug,
         outfit=args.outfit,
         max_clips=args.max_clips,
+        npc_outfits=npc_outfits,
     )
     return 0
 

@@ -4,6 +4,7 @@
 # Generated reports
 /reports/*.csv
 /reports/cab_index.json
+/reports/npc_outfits.json
 /reports/summary.txt
 /reports/bundle_summary.txt
 /scripts/reports/
@@ -12,6 +13,7 @@
 __pycache__/
 *.py[cod]
 .pytest_cache/
+Temp/
 
 # Local logs/temp files
 *.tmp
