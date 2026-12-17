@@ -1,44 +1,42 @@
 from __future__ import annotations
 
 import argparse
-import copy
+import io
 import json as json_mod
 import math
 import re
 import shutil
 import struct
-from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from common import BUNDLES_ROOT, EXTRACTED, REPORTS, iter_bundles, load_inventory_index, load_unitypy, safe_name, write_json
+from anim_decoder import build_bone_crc_map, decode_animation_clip, unity_to_gltf_quat, unity_to_gltf_vec3
+from character_catalog import CHARACTER_CATALOG, STYLE_RIGS, resolve_catalog_key
+from common import (
+    BUNDLES_ROOT,
+    EXTRACTED,
+    REPORTS,
+    BundleResolver,
+    load_unitypy,
+    pptr_file_id,
+    pptr_path_id,
+    safe_name,
+    write_json,
+)
 
 TEXTURE_PROPERTY_PRIORITY = [
-    "_MainTex",
     "_BaseMap",
+    "_MainTex",
     "_BaseColorMap",
     "_BaseColorTex",
     "_Diffuse",
 ]
-DEPENDENCY_OBJECT_TYPES = {"Mesh", "Material", "Texture2D"}
-GENERIC_MATERIAL_NAMES = {"Lit", "EmoteMesh_FacePlate"}
-MULTIPART_CHARACTER_PARTS = {
-    "cinnamoroll": {
-        "assembly_bundle_hash": "222c0db735425c4fa287cca209345a62",
-        "assembly_root_name": "Cinnamoroll",
-        "parts": [
-            {"part_name": "body", "target_name": "MiniStyle_BodyShape_Cinnamoroll", "assembly_target_name": "MiniStyle_BodyShape_Default(Clone)"},
-            {"part_name": "head", "target_name": "MiniStyle_Head_Cinnamoroll", "assembly_target_name": "MiniStyle_Head_Cinnamoroll(Clone)"},
-            {"part_name": "tail", "target_name": "MiniStyle_Tail_Cinnamoroll", "assembly_target_name": "MiniStyle_Tail_Cinnamoroll(Clone)"},
-            {"part_name": "eyes", "target_name": "Shared_EyeMeshSet_Cinnamoroll_EmoteA", "assembly_target_name": "Shared_EyeMeshSet_Cinnamoroll(Clone)"},
-            {"part_name": "mouth", "target_name": "Shared_MouthMeshSet_Cinnamoroll_EmoteA", "assembly_target_name": "Shared_MouthMeshSet_Cinnamoroll(Clone)"},
-        ],
-    }
-}
+GENERIC_MATERIAL_NAMES = {"Lit", "EmoteMesh_FacePlate", "Default-Material"}
+EMOTE_RE = re.compile(r"_Emote([A-Za-z0-9]+)$")
 
 
-def pack_glb(gltf_json: dict, bin_data: bytes) -> bytes:
+def pack_glb(gltf_json: dict[str, Any], bin_data: bytes) -> bytes:
     json_bytes = json_mod.dumps(gltf_json, separators=(",", ":")).encode("utf-8")
     json_padded = json_bytes + b" " * (-len(json_bytes) % 4)
     bin_padded = bin_data + b"\x00" * (-len(bin_data) % 4)
@@ -50,159 +48,14 @@ def pack_glb(gltf_json: dict, bin_data: bytes) -> bytes:
     return out
 
 
-def pptr_path_id(pptr: Any) -> int:
-    try:
-        return int(getattr(pptr, "m_PathID", 0) or 0)
-    except Exception:
-        return 0
-
-
-def pptr_file_id(pptr: Any) -> int:
-    try:
-        return int(getattr(pptr, "m_FileID", 0) or 0)
-    except Exception:
-        return 0
-
-
-class DependencyResolver:
-    def __init__(self, UnityPy, inventory_path: Path | None = None):
-        self.UnityPy = UnityPy
-        self.inventory_path = inventory_path or (REPORTS / "bundle_inventory.csv")
-        self.inventory_index = load_inventory_index(self.inventory_path, object_types=DEPENDENCY_OBJECT_TYPES)
-        self.env_cache: dict[str, Any] = {}
-        self.object_index_cache: dict[str, dict[int, Any]] = {}
-        self.object_data_cache: dict[tuple[str, int], Any | None] = {}
-
-    def inventory_candidates(self, path_id: int, expected_types: set[str] | None = None) -> list[dict[str, str]]:
-        candidates = self.inventory_index.get(path_id, [])
-        if expected_types:
-            candidates = [candidate for candidate in candidates if candidate["object_type"] in expected_types]
-        return sorted(candidates, key=lambda candidate: (candidate["bundle_hash"], candidate["object_type"], candidate["object_name"]))
-
-    def bundle_path(self, bundle_hash: str) -> Path:
-        return BUNDLES_ROOT / f"{bundle_hash}.bundle"
-
-    def load_bundle_env(self, bundle_hash: str):
-        env = self.env_cache.get(bundle_hash)
-        if env is not None:
-            return env
-        bundle_path = self.bundle_path(bundle_hash)
-        if not bundle_path.is_file():
-            raise FileNotFoundError(f"Bundle not found for dependency resolution: {bundle_path}")
-        env = self.UnityPy.load(str(bundle_path))
-        self.env_cache[bundle_hash] = env
-        return env
-
-    def bundle_objects(self, bundle_hash: str) -> dict[int, Any]:
-        objects = self.object_index_cache.get(bundle_hash)
-        if objects is not None:
-            return objects
-        env = self.load_bundle_env(bundle_hash)
-        objects = {obj.path_id: obj for obj in env.objects}
-        self.object_index_cache[bundle_hash] = objects
-        return objects
-
-    def read_object_from_bundle(self, bundle_hash: str, path_id: int) -> Any | None:
-        cache_key = (bundle_hash, path_id)
-        if cache_key in self.object_data_cache:
-            return self.object_data_cache[cache_key]
-
-        obj = self.bundle_objects(bundle_hash).get(path_id)
-        if obj is None:
-            self.object_data_cache[cache_key] = None
-            return None
-
-        try:
-            data = obj.read()
-        except Exception:
-            data = None
-        self.object_data_cache[cache_key] = data
-        return data
-
-    def read_pptr(self, pptr: Any, expected_types: set[str] | None = None) -> Any | None:
-        path_id = pptr_path_id(pptr)
-        if not path_id:
-            return None
-
-        file_id = pptr_file_id(pptr)
-        if file_id == 0:
-            try:
-                return pptr.read()
-            except Exception:
-                return None
-
-        for candidate in self.inventory_candidates(path_id, expected_types):
-            data = self.read_object_from_bundle(candidate["bundle_hash"], path_id)
-            if data is not None:
-                return data
-
-        try:
-            return pptr.read()
-        except Exception:
-            pass
-        return None
-
-
-class BundleAssetLookup:
-    def __init__(self, env: Any, resolver: DependencyResolver):
-        self.materials_by_name: dict[str, list[dict[str, Any]]] = {}
-        self.textures_by_name: dict[str, list[dict[str, Any]]] = {}
-
-        for obj in env.objects:
-            if obj.type.name not in {"Material", "Texture2D"}:
-                continue
-            try:
-                data = obj.read()
-            except Exception:
-                continue
-            name = object_name(data, resolver=resolver)
-            if not name:
-                continue
-            entry = {"path_id": obj.path_id, "data": data}
-            if obj.type.name == "Material":
-                self.materials_by_name.setdefault(name, []).append(entry)
-            else:
-                self.textures_by_name.setdefault(name, []).append(entry)
-
-
-def read_pptr(pptr: Any, resolver: DependencyResolver | None = None, expected_types: set[str] | None = None) -> Any | None:
-    if not pptr_path_id(pptr):
-        return None
-    if resolver is not None:
-        return resolver.read_pptr(pptr, expected_types=expected_types)
-    try:
-        return pptr.read()
-    except Exception:
-        return None
-
-
-def object_name(data: Any, fallback: str = "", resolver: DependencyResolver | None = None) -> str:
-    for attr in ("m_Name", "name"):
-        value = getattr(data, attr, "")
-        if isinstance(value, str) and value.strip():
-            return value.strip()
-    game_object = read_pptr(getattr(data, "m_GameObject", None), resolver, {"GameObject"})
-    if game_object is not None:
-        name = getattr(game_object, "m_Name", "")
-        if isinstance(name, str) and name.strip():
-            return name.strip()
-    return fallback
-
-
-def unity_to_gltf_vec3(values: Any) -> list[float]:
-    x, y, z = values[:3]
-    return [-float(x), float(y), float(z)]
-
-
-def unity_to_gltf_quat(values: Any) -> list[float]:
-    x, y, z, w = values[:4]
-    return [float(x), -float(y), -float(z), float(w)]
-
-
 def vec3_from_obj(value: Any, default: tuple[float, float, float]) -> list[float]:
     if value is None:
         return [float(default[0]), float(default[1]), float(default[2])]
-    return [float(getattr(value, "x", default[0])), float(getattr(value, "y", default[1])), float(getattr(value, "z", default[2]))]
+    return [
+        float(getattr(value, "x", default[0])),
+        float(getattr(value, "y", default[1])),
+        float(getattr(value, "z", default[2])),
+    ]
 
 
 def quat_from_obj(value: Any) -> list[float]:
@@ -216,40 +69,20 @@ def quat_from_obj(value: Any) -> list[float]:
     ]
 
 
-def iter_game_object_component_pptrs(game_object: Any):
-    for component in list(getattr(game_object, "m_Component", []) or []):
-        for candidate in (
-            getattr(component, "component", None),
-            getattr(component, "m_Component", None),
-            getattr(component, "first", None),
-            getattr(component, "second", None),
-        ):
-            if pptr_path_id(candidate):
-                yield candidate
-                break
+def matrix_to_gltf_columns(matrix: Any) -> list[float]:
+    rows = [
+        [float(getattr(matrix, "e00", 1.0)), float(getattr(matrix, "e01", 0.0)), float(getattr(matrix, "e02", 0.0)), float(getattr(matrix, "e03", 0.0))],
+        [float(getattr(matrix, "e10", 0.0)), float(getattr(matrix, "e11", 1.0)), float(getattr(matrix, "e12", 0.0)), float(getattr(matrix, "e13", 0.0))],
+        [float(getattr(matrix, "e20", 0.0)), float(getattr(matrix, "e21", 0.0)), float(getattr(matrix, "e22", 1.0)), float(getattr(matrix, "e23", 0.0))],
+        [float(getattr(matrix, "e30", 0.0)), float(getattr(matrix, "e31", 0.0)), float(getattr(matrix, "e32", 0.0)), float(getattr(matrix, "e33", 1.0))],
+    ]
+    signs = [-1.0, 1.0, 1.0, 1.0]
+    converted = [[rows[r][c] * signs[r] * signs[c] for c in range(4)] for r in range(4)]
+    return [converted[r][c] for c in range(4) for r in range(4)]
 
 
-def read_game_object_transform(game_object: Any, resolver: DependencyResolver) -> Any | None:
-    for component_pptr in iter_game_object_component_pptrs(game_object):
-        component = read_pptr(component_pptr, resolver)
-        if component is not None and type(component).__name__ in {"Transform", "RectTransform"}:
-            return component
-    return None
-
-
-def transform_to_node_fields(transform: Any) -> dict[str, Any]:
-    if transform is None:
-        return {}
-    return {
-        "translation": unity_to_gltf_vec3(vec3_from_obj(getattr(transform, "m_LocalPosition", None), (0.0, 0.0, 0.0))),
-        "rotation": unity_to_gltf_quat(quat_from_obj(getattr(transform, "m_LocalRotation", None))),
-        "scale": vec3_from_obj(getattr(transform, "m_LocalScale", None), (1.0, 1.0, 1.0)),
-        "transform_path_id": getattr(transform, "path_id", 0),
-    }
-
-
-def quaternion_to_rotation_rows(quaternion: list[float]) -> list[list[float]]:
-    x, y, z, w = quaternion
+def _quat_to_rot_rows(q: list[float]) -> list[list[float]]:
+    x, y, z, w = q
     xx, yy, zz = x * x, y * y, z * z
     xy, xz, yz = x * y, x * z, y * z
     wx, wy, wz = w * x, w * y, w * z
@@ -260,330 +93,70 @@ def quaternion_to_rotation_rows(quaternion: list[float]) -> list[list[float]]:
     ]
 
 
-def make_trs_rows(translation: list[float], rotation: list[float], scale: list[float]) -> list[list[float]]:
-    rotation_rows = quaternion_to_rotation_rows(rotation)
-    rows = [[0.0, 0.0, 0.0, 0.0] for _ in range(4)]
-    for row in range(3):
-        rows[row][0] = rotation_rows[row][0] * scale[0]
-        rows[row][1] = rotation_rows[row][1] * scale[1]
-        rows[row][2] = rotation_rows[row][2] * scale[2]
-        rows[row][3] = translation[row]
-    rows[3] = [0.0, 0.0, 0.0, 1.0]
-    return rows
-
-
-def multiply_rows(a: list[list[float]], b: list[list[float]]) -> list[list[float]]:
+def _trs_to_rows(t: list[float], r: list[float], s: list[float]) -> list[list[float]]:
+    rot = _quat_to_rot_rows(r)
     return [
-        [sum(a[row][index] * b[index][col] for index in range(4)) for col in range(4)]
-        for row in range(4)
+        [rot[0][0] * s[0], rot[0][1] * s[1], rot[0][2] * s[2], t[0]],
+        [rot[1][0] * s[0], rot[1][1] * s[1], rot[1][2] * s[2], t[1]],
+        [rot[2][0] * s[0], rot[2][1] * s[1], rot[2][2] * s[2], t[2]],
+        [0.0, 0.0, 0.0, 1.0],
     ]
 
 
-def invert_matrix4_rows(matrix: list[list[float]]) -> list[list[float]]:
-    augmented = [row[:] + [1.0 if row_index == col_index else 0.0 for col_index in range(4)] for row_index, row in enumerate(matrix)]
+def _mul_rows(a: list[list[float]], b: list[list[float]]) -> list[list[float]]:
+    return [[sum(a[r][k] * b[k][c] for k in range(4)) for c in range(4)] for r in range(4)]
 
+
+def _cols_to_rows(cols: list[float]) -> list[list[float]]:
+    return [[cols[c * 4 + r] for c in range(4)] for r in range(4)]
+
+
+def _max_identity_err(rows: list[list[float]]) -> float:
+    return max(abs(rows[r][c] - (1.0 if r == c else 0.0)) for r in range(4) for c in range(4))
+
+
+def _invert_rows4(matrix: list[list[float]]) -> list[list[float]]:
+    aug = [row[:] + [1.0 if r == c else 0.0 for c in range(4)] for r, row in enumerate(matrix)]
     for col in range(4):
-        pivot = max(range(col, 4), key=lambda row: abs(augmented[row][col]))
-        if abs(augmented[pivot][col]) < 1e-12:
-            raise ValueError("Matrix is not invertible")
+        pivot = max(range(col, 4), key=lambda r: abs(aug[r][col]))
+        if abs(aug[pivot][col]) < 1e-12:
+            return [[1.0 if r == c else 0.0 for c in range(4)] for r in range(4)]
         if pivot != col:
-            augmented[col], augmented[pivot] = augmented[pivot], augmented[col]
-
-        scale = augmented[col][col]
-        augmented[col] = [value / scale for value in augmented[col]]
+            aug[col], aug[pivot] = aug[pivot], aug[col]
+        scale = aug[col][col]
+        aug[col] = [v / scale for v in aug[col]]
         for row in range(4):
             if row == col:
                 continue
-            factor = augmented[row][col]
+            factor = aug[row][col]
             if factor:
-                augmented[row] = [value - factor * augmented[col][index] for index, value in enumerate(augmented[row])]
-
-    return [row[4:] for row in augmented]
-
-
-def unity_matrix_rows_from_transform(transform: Any) -> list[list[float]]:
-    translation = vec3_from_obj(getattr(transform, "m_LocalPosition", None), (0.0, 0.0, 0.0))
-    rotation = quat_from_obj(getattr(transform, "m_LocalRotation", None))
-    scale = vec3_from_obj(getattr(transform, "m_LocalScale", None), (1.0, 1.0, 1.0))
-    return make_trs_rows(translation, rotation, scale)
+                aug[row] = [v - factor * aug[col][i] for i, v in enumerate(aug[row])]
+    return [row[4:] for row in aug]
 
 
-def rows_matrix_to_gltf_columns(rows: list[list[float]]) -> list[float]:
-    signs = [-1.0, 1.0, 1.0, 1.0]
-    converted = [[rows[row][col] * signs[row] * signs[col] for col in range(4)] for row in range(4)]
-    return [converted[row][col] for col in range(4) for row in range(4)]
+def _rows_to_cols(rows: list[list[float]]) -> list[float]:
+    return [rows[r][c] for c in range(4) for r in range(4)]
 
 
-def build_transform_world_rows(transform: Any, resolver: DependencyResolver | None = None) -> list[list[float]]:
-    current = transform
-    world = [[1.0 if row == col else 0.0 for col in range(4)] for row in range(4)]
-    chain: list[Any] = []
-    while current is not None:
-        chain.append(current)
-        current = read_pptr(getattr(current, "m_Father", None), resolver, {"Transform"})
-    for item in reversed(chain):
-        world = multiply_rows(world, unity_matrix_rows_from_transform(item))
-    return world
-
-
-def find_game_object_by_name(env: Any, target_name: str) -> Any | None:
-    for obj in env.objects:
-        if obj.type.name != "GameObject":
-            continue
-        try:
-            go = obj.read()
-        except Exception:
-            continue
-        if getattr(go, "m_Name", "") == target_name:
-            return go
-    return None
-
-
-def relative_node_transform_from_prefab(
-    prefab_env: Any,
-    assembly_root_name: str,
-    assembly_target_name: str,
-    resolver: DependencyResolver,
-) -> dict[str, Any]:
-    root_go = find_game_object_by_name(prefab_env, assembly_root_name)
-    target_go = find_game_object_by_name(prefab_env, assembly_target_name)
-    if root_go is None or target_go is None:
-        raise RuntimeError(f"Could not resolve prefab transform source {assembly_target_name} under {assembly_root_name}")
-
-    root_transform = read_game_object_transform(root_go, resolver)
-    target_transform = read_game_object_transform(target_go, resolver)
-    if root_transform is None or target_transform is None:
-        raise RuntimeError(f"Missing transform for prefab source {assembly_target_name}")
-
-    root_world = build_transform_world_rows(root_transform, resolver)
-    target_world = build_transform_world_rows(target_transform, resolver)
-    relative_rows = multiply_rows(invert_matrix4_rows(root_world), target_world)
-    return {
-        "matrix": rows_matrix_to_gltf_columns(relative_rows),
-        "prefab_root_name": assembly_root_name,
-        "prefab_target_name": assembly_target_name,
-    }
-
-
-def score_name_match(target_lower: str, *texts: str) -> int:
-    target_tokens = {token for token in re.split(r"[^a-z0-9]+", target_lower) if token}
-    best = 0
-    for text in texts:
-        text_lower = (text or "").lower().strip()
-        if not text_lower:
-            continue
-        if text_lower == target_lower:
-            best = max(best, 120)
-        elif text_lower.startswith(target_lower):
-            best = max(best, 80)
-        elif target_lower in text_lower:
-            best = max(best, 40)
-
-        if target_tokens:
-            overlap = len(target_tokens.intersection(token for token in re.split(r"[^a-z0-9]+", text_lower) if token))
-            if overlap:
-                token_score = overlap * 12
-                if overlap == len(target_tokens):
-                    token_score += 24
-                best = max(best, token_score)
-    return best
-
-
-def find_matching_bundles(name: str, UnityPy) -> list[dict[str, Any]]:
-    name_lower = name.lower()
-    candidates: list[dict[str, Any]] = []
-    bundles = list(iter_bundles())
-    total = len(bundles)
-    print(f"Searching {total} bundle(s) for '{name}'")
-    for index, bundle_path in enumerate(bundles, start=1):
-        try:
-            env = UnityPy.load(str(bundle_path))
-        except Exception as exc:
-            print(f"skip {bundle_path.name}: load failed: {exc}")
-            continue
-
-        matches: list[dict[str, Any]] = []
-        for obj in env.objects:
-            try:
-                data = obj.read()
-            except Exception:
-                continue
-            current_name = object_name(data)
-            if current_name and name_lower in current_name.lower():
-                matches.append({"type": obj.type.name, "name": current_name, "path_id": obj.path_id})
-
-        if matches:
-            score = sum(3 if item["type"] in {"GameObject", "SkinnedMeshRenderer"} else 1 for item in matches)
-            print(f"candidate {bundle_path.name}: {len(matches)} matching object(s)")
-            candidates.append({"bundle": bundle_path, "matches": matches, "score": score})
-
-        if index % 100 == 0 or index == total:
-            print(f"  searched {index}/{total} bundles")
-
-    candidates.sort(key=lambda item: (-item["score"], -len(item["matches"]), item["bundle"].name))
-    return candidates
-
-
-def load_env(bundle_path: Path, UnityPy):
-    print(f"Loading bundle: {bundle_path}")
-    return UnityPy.load(str(bundle_path))
-
-
-def find_static_renderers(env, target_name: str, resolver: DependencyResolver) -> list[dict[str, Any]]:
-    mesh_filters: dict[int, Any] = {}
-    mesh_filter_names: dict[int, str] = {}
-    for obj in env.objects:
-        if obj.type.name != "MeshFilter":
-            continue
-        try:
-            data = obj.read()
-            game_object_pptr = getattr(data, "m_GameObject", None)
-            go = read_pptr(game_object_pptr, resolver, {"GameObject"})
-            if go is None:
-                continue
-            go_path_id = pptr_path_id(game_object_pptr)
-            if not go_path_id:
-                continue
-            mesh_filters[go_path_id] = getattr(data, "m_Mesh", None)
-            mesh_filter_names[go_path_id] = getattr(go, "m_Name", "")
-        except Exception:
-            continue
-
-    candidates: list[dict[str, Any]] = []
-    target_lower = target_name.lower()
-    for obj in env.objects:
-        if obj.type.name != "MeshRenderer":
-            continue
-        try:
-            data = obj.read()
-            game_object_pptr = getattr(data, "m_GameObject", None)
-            go = read_pptr(game_object_pptr, resolver, {"GameObject"})
-            if go is None:
-                continue
-            go_path_id = pptr_path_id(game_object_pptr)
-            mesh_pptr = mesh_filters.get(go_path_id)
-            mesh = read_pptr(mesh_pptr, resolver, {"Mesh"})
-            if mesh is None:
-                continue
-            name = getattr(go, "m_Name", "") or mesh_filter_names.get(go_path_id, "") or "static_mesh"
-            mesh_name = object_name(mesh, resolver=resolver)
-            transform = read_game_object_transform(go, resolver)
-            node_transform = transform_to_node_fields(transform)
-            score = score_name_match(target_lower, name, mesh_name)
-            candidates.append(
-                {
-                    "kind": "static",
-                    "renderer": data,
-                    "renderer_name": name,
-                    "mesh_name": mesh_name,
-                    "mesh": mesh,
-                    "materials": list(getattr(data, "m_Materials", []) or []),
-                    "bones": [],
-                    "texture_hint_names": [name, mesh_name],
-                    "node_transform": node_transform,
-                    "score": score,
-                }
-            )
-        except Exception:
-            continue
-    return candidates
-
-
-def select_character_target(env, target_name: str, resolver: DependencyResolver) -> dict[str, Any] | None:
-    target_lower = target_name.lower()
-    candidates: list[dict[str, Any]] = []
-
-    for obj in env.objects:
-        if obj.type.name != "SkinnedMeshRenderer":
-            continue
-        try:
-            data = obj.read()
-            mesh = read_pptr(getattr(data, "m_Mesh", None), resolver, {"Mesh"})
-            if mesh is None:
-                continue
-            go = read_pptr(getattr(data, "m_GameObject", None), resolver, {"GameObject"})
-            renderer_name = getattr(go, "m_Name", "") if go is not None else object_name(data, "skinned_mesh", resolver)
-            mesh_name = object_name(mesh, resolver=resolver)
-            transform = read_game_object_transform(go, resolver) if go is not None else None
-            node_transform = transform_to_node_fields(transform)
-            material_count = len(getattr(data, "m_Materials", []) or [])
-            bone_count = len(getattr(data, "m_Bones", []) or [])
-            combined = " ".join(part for part in [renderer_name, mesh_name] if part)
-            score = score_name_match(target_lower, renderer_name, mesh_name, combined)
-            score += min(bone_count, 32)
-            score += material_count
-            candidates.append(
-                {
-                    "kind": "skinned",
-                    "renderer": data,
-                    "renderer_name": renderer_name or mesh_name or "character",
-                    "mesh_name": mesh_name,
-                    "mesh": mesh,
-                    "materials": list(getattr(data, "m_Materials", []) or []),
-                    "bones": list(getattr(data, "m_Bones", []) or []),
-                    "texture_hint_names": [renderer_name, mesh_name],
-                    "node_transform": node_transform,
-                    "score": score,
-                }
-            )
-        except Exception as exc:
-            print(f"skip renderer {obj.path_id}: {exc}")
-
-    candidates.extend(find_static_renderers(env, target_name, resolver))
-    if not candidates:
-        return None
-    candidates.sort(key=lambda item: (-item["score"], item["renderer_name"]))
-    chosen = candidates[0]
-    print(
-        f"Selected {chosen['kind']} renderer '{chosen['renderer_name']}' "
-        f"with {len(chosen['materials'])} material(s) and {len(chosen['bones'])} bone(s)"
-    )
-    return chosen
-
-
-def select_static_part_target(env, target_name: str, resolver: DependencyResolver) -> dict[str, Any] | None:
-    candidates = find_static_renderers(env, target_name, resolver)
-    target_lower = target_name.lower()
-    exact = [candidate for candidate in candidates if candidate["renderer_name"].lower() == target_lower or candidate["mesh_name"].lower() == target_lower]
-    selected = exact or candidates
-    if not selected:
-        return None
-    selected.sort(key=lambda item: (-item["score"], item["renderer_name"]))
-    return selected[0]
-
-
-def resolve_multi_part_targets(env, target_name: str, resolver: DependencyResolver) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    manifest = MULTIPART_CHARACTER_PARTS.get(target_name.lower())
-    if not manifest:
-        raise SystemExit(f"No multi-part manifest configured for '{target_name}'")
-
-    prefab_env = resolver.load_bundle_env(manifest["assembly_bundle_hash"])
-    parts: list[dict[str, Any]] = []
-    for spec in manifest["parts"]:
-        target = select_static_part_target(env, spec["target_name"], resolver)
-        if target is None:
-            raise SystemExit(f"Could not find static part '{spec['target_name']}' for multi-part export")
-        parts.append(
-            {
-                **target,
-                "part_name": spec["part_name"],
-                "node_transform": relative_node_transform_from_prefab(
-                    prefab_env,
-                    manifest["assembly_root_name"],
-                    spec["assembly_target_name"],
-                    resolver,
-                ),
-            }
-        )
-    return parts, manifest
+def object_name(data: Any, fallback: str = "", resolver: BundleResolver | None = None) -> str:
+    for attr in ("m_Name", "name"):
+        value = getattr(data, attr, "")
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    if resolver is not None:
+        go = resolver.read_pptr(getattr(data, "m_GameObject", None), {"GameObject"})
+        if go is not None:
+            name = getattr(go, "m_Name", "")
+            if isinstance(name, str) and name.strip():
+                return name.strip()
+    return fallback
 
 
 def iter_named_entries(value: Any):
     if value is None:
         return
     if isinstance(value, dict):
-        for key, nested in value.items():
-            yield key, nested
+        yield from value.items()
         return
     if isinstance(value, list):
         for item in value:
@@ -591,8 +164,7 @@ def iter_named_entries(value: Any):
                 if "first" in item and "second" in item:
                     yield item["first"], item["second"]
                 elif len(item) == 1:
-                    key, nested = next(iter(item.items()))
-                    yield key, nested
+                    yield next(iter(item.items()))
             elif isinstance(item, (tuple, list)) and len(item) == 2:
                 yield item[0], item[1]
             elif hasattr(item, "first") and hasattr(item, "second"):
@@ -602,794 +174,1349 @@ def iter_named_entries(value: Any):
 def extract_texture_pptr(value: Any) -> Any | None:
     if value is None:
         return None
-    for candidate in (
-        getattr(value, "m_Texture", None),
-        getattr(value, "texture", None),
-        value,
-    ):
-        if pptr_path_id(candidate):
-            return candidate
+    for cand in (getattr(value, "m_Texture", None), getattr(value, "texture", None), value):
+        if pptr_path_id(cand):
+            return cand
     if isinstance(value, dict):
         for key in ("m_Texture", "texture"):
-            candidate = value.get(key)
-            if pptr_path_id(candidate):
-                return candidate
+            cand = value.get(key)
+            if pptr_path_id(cand):
+                return cand
     return None
 
 
-def export_texture_data(
-    texture: Any,
-    path_id: int,
-    textures_dir: Path,
-    texture_cache: dict[int, dict[str, Any]],
-    resolver: DependencyResolver,
-) -> dict[str, Any] | None:
-    if not path_id:
-        return None
-    if path_id in texture_cache:
-        return texture_cache[path_id]
-    image = getattr(texture, "image", None)
-    if image is None:
-        return None
-
-    filename = f"{safe_name(object_name(texture, 'texture', resolver))}_{path_id}.png"
-    path = textures_dir / filename
-    path.parent.mkdir(parents=True, exist_ok=True)
-    image.save(path)
-    alpha_channel = image.getchannel("A") if "A" in image.getbands() else None
-    alpha_extrema = alpha_channel.getextrema() if alpha_channel is not None else None
-    has_transparency = bool(alpha_extrema is not None and alpha_extrema[0] < 255)
-    info = {
-        "path_id": path_id,
-        "name": object_name(texture, "texture", resolver),
-        "file": filename,
-        "uri": f"textures/{filename}",
-        "has_alpha": alpha_channel is not None,
-        "has_transparency": has_transparency,
-    }
-    texture_cache[path_id] = info
-    print(f"  exported texture {path.name}")
-    return info
-
-
-def export_texture(
-    texture_pptr: Any,
-    textures_dir: Path,
-    texture_cache: dict[int, dict[str, Any]],
-    resolver: DependencyResolver,
-) -> dict[str, Any] | None:
-    path_id = pptr_path_id(texture_pptr)
-    if not path_id:
-        return None
-    texture = read_pptr(texture_pptr, resolver, {"Texture2D"})
-    if texture is None:
-        return None
-    return export_texture_data(texture, path_id, textures_dir, texture_cache, resolver)
-
-
-def material_texture_entries(material: Any) -> list[tuple[str, Any]]:
+def material_base_texture(material: Any, resolver: BundleResolver) -> tuple[Any | None, int]:
+    """Return (Texture2D data, path_id) for the preferred diffuse/baseColor slot on a Unity Material."""
+    if material is None:
+        return None, 0
     saved = getattr(material, "m_SavedProperties", None)
     tex_envs = getattr(saved, "m_TexEnvs", None)
     entries = list(iter_named_entries(tex_envs) or [])
-    return [(str(key), value) for key, value in entries]
+    by_prop: dict[str, Any] = {}
+    for prop, payload in entries:
+        tpptr = extract_texture_pptr(payload)
+        if tpptr is not None and pptr_path_id(tpptr):
+            by_prop[str(prop)] = tpptr
 
-
-def preferred_texture_info(exported_infos: list[dict[str, Any]]) -> dict[str, Any] | None:
-    for property_name in TEXTURE_PROPERTY_PRIORITY:
-        preferred = next((item for item in exported_infos if item["property"] == property_name), None)
-        if preferred is not None:
-            return preferred
-    return exported_infos[0] if exported_infos else None
-
-
-def merge_exported_infos(existing: list[dict[str, Any]], new_items: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    seen = {(item["path_id"], item["property"]) for item in existing}
-    for item in new_items:
-        key = (item["path_id"], item["property"])
-        if key in seen:
+    for prop in TEXTURE_PROPERTY_PRIORITY:
+        tpptr = by_prop.get(prop)
+        if tpptr is not None:
+            tex = resolver.read_pptr(tpptr, {"Texture2D"})
+            if tex is not None:
+                return tex, pptr_path_id(tpptr)
+    for prop, tpptr in by_prop.items():
+        if any(skip in prop for skip in ("Bump", "Normal", "Combo", "Pattern", "Mask")):
             continue
-        existing.append(item)
-        seen.add(key)
-    return existing
+        tex = resolver.read_pptr(tpptr, {"Texture2D"})
+        if tex is not None:
+            return tex, pptr_path_id(tpptr)
+    return None, 0
 
 
-def overlay_exported_infos(existing: list[dict[str, Any]], new_items: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    overridden_properties = {item["property"] for item in new_items}
-    preserved = [item for item in existing if item["property"] not in overridden_properties]
-    return merge_exported_infos(preserved, new_items)
-
-
-def collect_material_texture_infos(
-    material: Any,
-    textures_dir: Path,
-    texture_cache: dict[int, dict[str, Any]],
-    resolver: DependencyResolver,
-) -> list[dict[str, Any]]:
-    infos: list[dict[str, Any]] = []
-    for property_name, payload in material_texture_entries(material):
-        texture_pptr = extract_texture_pptr(payload)
-        info = export_texture(texture_pptr, textures_dir, texture_cache, resolver)
-        if info is not None:
-            infos.append({**info, "property": property_name})
-    return infos
-
-
-def strip_emote_suffix(name: str) -> str:
-    return re.sub(r"_Emote[A-Za-z0-9]+$", "", name)
-
-
-def derive_texture_hint_names(names: list[str]) -> list[str]:
-    ordered: list[str] = []
-    seen: set[str] = set()
-
-    def add(value: str) -> None:
-        value = value.strip()
-        if not value or value in seen:
-            return
-        seen.add(value)
-        ordered.append(value)
-
-    for name in names:
-        if not name:
+def find_first_color_texture_in_bundle(env: Any) -> tuple[Any | None, int]:
+    """Find the primary _C (or any non-_N/_X) Texture2D in a texture bundle."""
+    fallback = (None, 0)
+    for obj in env.objects:
+        if obj.type.name != "Texture2D":
             continue
-        add(name)
-        stripped = strip_emote_suffix(name)
-        add(stripped)
-        add(stripped.replace("EyeMeshSet", "EyePlateTexture"))
-        add(stripped.replace("MouthMeshSet", "MouthPlateTexture"))
-        add(name.replace("EyeMeshSet", "EyePlateTexture"))
-        add(name.replace("MouthMeshSet", "MouthPlateTexture"))
-    return ordered
+        try:
+            tex = obj.read()
+        except Exception:
+            continue
+        name = getattr(tex, "m_Name", "") or ""
+        if name.endswith("_C"):
+            return tex, obj.path_id
+        if not name.endswith(("_N", "_X")) and fallback[0] is None:
+            fallback = (tex, obj.path_id)
+    return fallback
 
 
-def collect_named_texture_fallbacks(
-    texture_hint_names: list[str],
-    lookup: BundleAssetLookup,
-    textures_dir: Path,
-    texture_cache: dict[int, dict[str, Any]],
-    resolver: DependencyResolver,
-) -> list[dict[str, Any]]:
-    infos: list[dict[str, Any]] = []
-    suffix_property_map = {"_C": "_BaseMap", "_N": "_BumpMap", "_X": "_ComboMap"}
-    for hint_name in derive_texture_hint_names(texture_hint_names):
-        for suffix, property_name in suffix_property_map.items():
-            for entry in lookup.textures_by_name.get(f"{hint_name}{suffix}", []):
-                info = export_texture_data(entry["data"], entry["path_id"], textures_dir, texture_cache, resolver)
-                if info is not None:
-                    infos.append({**info, "property": property_name})
-    return infos
+def parse_head_definition_mounts(env: Any, head_def_name: str | None = None) -> dict[str, dict[str, Any]]:
+    """
+    Parse EyeDefault/MouthDefault/HeadDefault local mount offsets from a Unity HeadDefinition MonoBehaviour.
+    Returns e.g. {"eye": {"pos": [x,y,z], "rot": [x,y,z,w], "scale": [1,1,1]}, "mouth": ...} in Unity coordinates under jnt_head.
+    """
+    eye_labels = (b"EyeDefault", b"EyesDefault", b"EyeMeshSetDefault")
+    mouth_labels = (b"MouthDefault", b"MouthMeshSetDefault")
 
-
-def collect_materials(
-    material_pptrs: list[Any],
-    out_dir: Path,
-    resolver: DependencyResolver,
-    lookup: BundleAssetLookup,
-    texture_hint_names: list[str],
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    materials_json: list[dict[str, Any]] = []
-    images_json: list[dict[str, Any]] = []
-    textures_json: list[dict[str, Any]] = []
-    texture_cache: dict[int, dict[str, Any]] = {}
-    material_summaries: list[dict[str, Any]] = []
-    textures_dir = out_dir / "textures"
-
-    for index, material_pptr in enumerate(material_pptrs):
-        material = read_pptr(material_pptr, resolver, {"Material"})
-        material_name = object_name(material, f"material_{index}", resolver) if material is not None else f"material_{index}"
-        exported_infos: list[dict[str, Any]] = []
-        fallback_material_name = None
-        if material is not None:
-            exported_infos = collect_material_texture_infos(material, textures_dir, texture_cache, resolver)
-        generic_material = material_name in GENERIC_MATERIAL_NAMES or any(item["name"].startswith("Default") for item in exported_infos)
-
-        if generic_material or preferred_texture_info(exported_infos) is None:
-            for hint_name in derive_texture_hint_names(texture_hint_names):
-                if hint_name == material_name:
+    def extract_from_raw(raw: bytes) -> dict[str, dict[str, Any]]:
+        result: dict[str, dict[str, Any]] = {}
+        for kind, labels, expected_bid in (("eye", eye_labels, 19), ("mouth", mouth_labels, 20)):
+            for label in labels:
+                idx = raw.find(label)
+                if idx < 4:
                     continue
-                fallback_entries = lookup.materials_by_name.get(hint_name, [])
-                if not fallback_entries:
+                if struct.unpack_from("<I", raw, idx - 4)[0] != len(label):
                     continue
-                for entry in fallback_entries:
-                    fallback_infos = collect_material_texture_infos(entry["data"], textures_dir, texture_cache, resolver)
-                    if fallback_infos:
-                        if generic_material:
-                            exported_infos = overlay_exported_infos(exported_infos, fallback_infos)
-                        else:
-                            merge_exported_infos(exported_infos, fallback_infos)
-                        fallback_material_name = hint_name
-                        break
-                if preferred_texture_info(exported_infos) is not None:
-                    break
+                aligned = (idx + len(label) + 3) & ~3
+                if aligned + 48 > len(raw):
+                    continue
+                bid, flg, _ = struct.unpack_from("<III", raw, aligned)
+                if bid != expected_bid:
+                    continue
+                px, py, pz, rx, ry, rz, sx, sy, sz = struct.unpack_from("<9f", raw, aligned + 12)
+                if any(math.isnan(v) or math.isinf(v) or abs(v) > 1000.0 for v in (px, py, pz, sx, sy, sz)):
+                    continue
+                # Eye/Mouth mounts in HeadDefinition are stored in cm with X sign inverted vs jnt_head local space
+                # Verified against assembled l_magicalgirl_* prefabs to 4 decimal places!
+                result[kind] = {
+                    "pos": [-px / 100.0, py / 100.0, pz / 100.0],
+                    "rot": [0.5, -0.5, 0.5, 0.5],
+                    "scale": [sx or 1.0, sy or 1.0, sz or 1.0],
+                    "label": label.decode("ascii"),
+                }
+                break
+        return result
 
-        fallback_texture_infos = collect_named_texture_fallbacks(texture_hint_names, lookup, textures_dir, texture_cache, resolver)
-        if fallback_texture_infos and (generic_material or preferred_texture_info(exported_infos) is None):
-            if generic_material:
-                exported_infos = overlay_exported_infos(exported_infos, fallback_texture_infos)
-            else:
-                merge_exported_infos(exported_infos, fallback_texture_infos)
+    target_bytes = head_def_name.encode("ascii") if head_def_name else None
+    for obj in env.objects:
+        if obj.type.name != "MonoBehaviour":
+            continue
+        raw = obj.get_raw_data()
+        if target_bytes is not None:
+            if target_bytes not in raw[:256]:
+                continue
+        if not any(lbl in raw for lbl in eye_labels + mouth_labels):
+            continue
+        mounts = extract_from_raw(raw)
+        if mounts:
+            return mounts
+    return {}
 
-        base_texture_index = None
-        preferred = preferred_texture_info(exported_infos)
-        if preferred is not None:
-            image_index = len(images_json)
-            images_json.append({"uri": preferred["uri"], "name": preferred["name"]})
-            textures_json.append({"source": image_index, "name": preferred["name"]})
-            base_texture_index = len(textures_json) - 1
 
-        material_json = {
-            "name": material_name,
-            "pbrMetallicRoughness": {"metallicFactor": 0.0, "roughnessFactor": 1.0},
+class BundleSceneIndex:
+    """Fast lookup of GameObjects, Transforms, MeshFilters, MeshRenderers, SkinnedMeshRenderers, Materials in a bundle."""
+
+    def __init__(self, env: Any):
+        self.env = env
+        self.gos: dict[int, Any] = {}
+        self.go_names: dict[int, str] = {}
+        self.transforms: dict[int, Any] = {}
+        self.go_to_transform: dict[int, int] = {}
+        self.children: dict[int, list[int]] = {}
+        self.smrs: list[tuple[int, Any]] = []
+        self.mrs: list[tuple[int, Any]] = []
+        self.go_to_mf: dict[int, Any] = {}
+        self.materials_by_name: dict[str, Any] = {}
+        self.meshes_by_name: dict[str, Any] = {}
+
+        for obj in env.objects:
+            t = obj.type.name
+            if t == "GameObject":
+                try:
+                    go = obj.read()
+                    self.gos[obj.path_id] = go
+                    self.go_names[obj.path_id] = getattr(go, "m_Name", "") or ""
+                except Exception:
+                    pass
+            elif t == "Transform":
+                try:
+                    tr = obj.read()
+                    self.transforms[obj.path_id] = tr
+                    self.go_to_transform[pptr_path_id(tr.m_GameObject)] = obj.path_id
+                    self.children.setdefault(pptr_path_id(tr.m_Father), []).append(obj.path_id)
+                except Exception:
+                    pass
+            elif t == "SkinnedMeshRenderer":
+                try:
+                    self.smrs.append((obj.path_id, obj.read()))
+                except Exception:
+                    pass
+            elif t == "MeshRenderer":
+                try:
+                    self.mrs.append((obj.path_id, obj.read()))
+                except Exception:
+                    pass
+            elif t == "MeshFilter":
+                try:
+                    mf = obj.read()
+                    self.go_to_mf[pptr_path_id(mf.m_GameObject)] = mf
+                except Exception:
+                    pass
+            elif t == "Material":
+                try:
+                    mat = obj.read()
+                    name = getattr(mat, "m_Name", "") or ""
+                    if name and name not in self.materials_by_name:
+                        self.materials_by_name[name] = mat
+                except Exception:
+                    pass
+            elif t == "Mesh":
+                try:
+                    mesh = obj.read()
+                    name = getattr(mesh, "m_Name", "") or ""
+                    if name and name not in self.meshes_by_name:
+                        self.meshes_by_name[name] = mesh
+                except Exception:
+                    pass
+
+    def transform_name(self, t_pid: int) -> str:
+        tr = self.transforms.get(t_pid)
+        if tr is None:
+            return ""
+        return self.go_names.get(pptr_path_id(tr.m_GameObject), "")
+
+    def transform_path(self, t_pid: int) -> str:
+        parts: list[str] = []
+        cur = t_pid
+        seen: set[int] = set()
+        while cur and cur not in seen and cur in self.transforms:
+            seen.add(cur)
+            parts.append(self.transform_name(cur))
+            cur = pptr_path_id(self.transforms[cur].m_Father)
+        parts.reverse()
+        return "/".join(parts)
+
+    def find_transform_by_name(self, name: str, *, under_root: int | None = None) -> int | None:
+        if under_root is None:
+            for t_pid in self.transforms:
+                if self.transform_name(t_pid) == name:
+                    return t_pid
+            return None
+        stack = [under_root]
+        while stack:
+            cur = stack.pop()
+            if self.transform_name(cur) == name:
+                return cur
+            stack.extend(self.children.get(cur, []))
+        return None
+
+    def collect_descendant_go_pids(self, root_t_pid: int) -> set[int]:
+        out: set[int] = set()
+        stack = [root_t_pid]
+        while stack:
+            cur = stack.pop()
+            tr = self.transforms.get(cur)
+            if tr is not None:
+                out.add(pptr_path_id(tr.m_GameObject))
+            stack.extend(self.children.get(cur, []))
+        return out
+
+
+class GltfBuilder:
+    """Builds a self-contained rigged + animated glTF 2.0 / GLB scene."""
+
+    def __init__(self, out_dir: Path, resolver: BundleResolver):
+        self.out_dir = out_dir
+        self.textures_dir = out_dir / "textures"
+        self.resolver = resolver
+
+        self.buffer = bytearray()
+        self.buffer_views: list[dict[str, Any]] = []
+        self.accessors: list[dict[str, Any]] = []
+        self.nodes: list[dict[str, Any]] = [{"name": "character", "children": []}]
+        self.meshes: list[dict[str, Any]] = []
+        self.materials: list[dict[str, Any]] = []
+        self.images: list[dict[str, Any]] = []
+        self.textures: list[dict[str, Any]] = []
+        self.skins: list[dict[str, Any]] = []
+        self.animations: list[dict[str, Any]] = []
+
+        self.texture_cache: dict[tuple[str, int], dict[str, Any]] = {}
+        self.material_cache: dict[tuple[str, int], int] = {}
+
+        # Skeleton bookkeeping
+        self.bone_name_to_node: dict[str, int] = {}
+        self.bone_path_to_node: dict[str, int] = {}
+        self.node_parent: dict[int, int] = {}
+        self.node_world_rows: dict[int, list[list[float]]] = {}
+
+        # Metadata tracking
+        self.parts_metadata: list[dict[str, Any]] = []
+        self.emote_nodes: dict[str, list[str]] = {}
+        self.total_vertices = 0
+        self.total_triangles = 0
+
+    def align_buffer(self) -> None:
+        pad = (-len(self.buffer)) % 4
+        if pad:
+            self.buffer.extend(b"\x00" * pad)
+
+    def add_buffer_view(self, raw: bytes, *, target: int | None = None) -> int:
+        self.align_buffer()
+        offset = len(self.buffer)
+        self.buffer.extend(raw)
+        view: dict[str, Any] = {"buffer": 0, "byteOffset": offset, "byteLength": len(raw)}
+        if target is not None:
+            view["target"] = target
+        self.buffer_views.append(view)
+        return len(self.buffer_views) - 1
+
+    def add_accessor(
+        self,
+        raw: bytes,
+        count: int,
+        component_type: int,
+        accessor_type: str,
+        *,
+        min_vals=None,
+        max_vals=None,
+        target: int | None = None,
+    ) -> int:
+        bv_idx = self.add_buffer_view(raw, target=target)
+        acc: dict[str, Any] = {
+            "bufferView": bv_idx,
+            "componentType": component_type,
+            "count": count,
+            "type": accessor_type,
+        }
+        if min_vals is not None:
+            acc["min"] = min_vals
+        if max_vals is not None:
+            acc["max"] = max_vals
+        self.accessors.append(acc)
+        return len(self.accessors) - 1
+
+    def add_node(
+        self,
+        name: str,
+        *,
+        parent_idx: int = 0,
+        translation: list[float] | None = None,
+        rotation: list[float] | None = None,
+        scale: list[float] | None = None,
+        matrix: list[float] | None = None,
+        mesh: int | None = None,
+        skin: int | None = None,
+    ) -> int:
+        node: dict[str, Any] = {"name": name}
+        if matrix is not None:
+            node["matrix"] = matrix
+        else:
+            if translation is not None:
+                node["translation"] = translation
+            if rotation is not None:
+                node["rotation"] = rotation
+            if scale is not None:
+                node["scale"] = scale
+        if mesh is not None:
+            node["mesh"] = mesh
+        if skin is not None:
+            node["skin"] = skin
+        idx = len(self.nodes)
+        self.nodes.append(node)
+        self.nodes[parent_idx].setdefault("children", []).append(idx)
+        self.node_parent[idx] = parent_idx
+        return idx
+
+    def build_skeleton_from_scene(self, scene: BundleSceneIndex, jnt_root_pid: int) -> None:
+        """Add the full bone hierarchy starting at jnt_root_pid under the character root node (0)."""
+
+        def add_subtree(t_pid: int, parent_node_idx: int, parent_path: str) -> None:
+            tr = scene.transforms.get(t_pid)
+            if tr is None:
+                return
+            name = scene.transform_name(t_pid) or f"bone_{t_pid}"
+            # Skip non-bone attachment folders / renderers that might sit under jnt_head in prefabs
+            if any(
+                name.startswith(prefix)
+                for prefix in (
+                    "EyeDefault",
+                    "MouthDefault",
+                    "HeadDefault",
+                    "HatMount",
+                    "Bow",
+                    "TropicalFlower",
+                    "Shared_",
+                    "HeadAccessory",
+                    "BlobShadow",
+                    "GlowBlocker",
+                    "VFX",
+                )
+            ):
+                return
+            lp = unity_to_gltf_vec3(vec3_from_obj(getattr(tr, "m_LocalPosition", None), (0.0, 0.0, 0.0)))
+            lr = unity_to_gltf_quat(quat_from_obj(getattr(tr, "m_LocalRotation", None)))
+            ls = vec3_from_obj(getattr(tr, "m_LocalScale", None), (1.0, 1.0, 1.0))
+
+            node_idx = self.add_node(name, parent_idx=parent_node_idx, translation=lp, rotation=lr, scale=ls)
+            rel_path = f"{parent_path}/{name}" if parent_path else name
+            if name not in self.bone_name_to_node:
+                self.bone_name_to_node[name] = node_idx
+            self.bone_path_to_node[rel_path] = node_idx
+
+            for child_pid in scene.children.get(t_pid, []):
+                add_subtree(child_pid, node_idx, rel_path)
+
+        add_subtree(jnt_root_pid, 0, "")
+        self.recompute_world_matrices()
+
+    def ensure_bone_from_transform(self, transform: Any) -> int:
+        """Ensure a Unity Transform (and its ancestor bones) exist in our glTF skeleton and return its node index."""
+        go = self.resolver.read_pptr(getattr(transform, "m_GameObject", None), {"GameObject"})
+        name = getattr(go, "m_Name", "") if go is not None else ""
+        if name and name in self.bone_name_to_node:
+            return self.bone_name_to_node[name]
+
+        father_tr = self.resolver.read_pptr(getattr(transform, "m_Father", None), {"Transform"})
+        parent_idx = 0
+        parent_path = ""
+        if father_tr is not None:
+            fgo = self.resolver.read_pptr(getattr(father_tr, "m_GameObject", None), {"GameObject"})
+            fname = getattr(fgo, "m_Name", "") if fgo is not None else ""
+            if fname in self.bone_name_to_node:
+                parent_idx = self.bone_name_to_node[fname]
+                parent_path = next((p for p, ni in self.bone_path_to_node.items() if ni == parent_idx), fname)
+            elif fname and (fname.startswith("jnt_") or "Bone" in fname or "Ear" in fname):
+                parent_idx = self.ensure_bone_from_transform(father_tr)
+                parent_path = next((p for p, ni in self.bone_path_to_node.items() if ni == parent_idx), fname)
+
+        lp = unity_to_gltf_vec3(vec3_from_obj(getattr(transform, "m_LocalPosition", None), (0.0, 0.0, 0.0)))
+        lr = unity_to_gltf_quat(quat_from_obj(getattr(transform, "m_LocalRotation", None)))
+        ls = vec3_from_obj(getattr(transform, "m_LocalScale", None), (1.0, 1.0, 1.0))
+        bone_name = name or f"bone_{len(self.nodes)}"
+        node_idx = self.add_node(bone_name, parent_idx=parent_idx, translation=lp, rotation=lr, scale=ls)
+        self.bone_name_to_node[bone_name] = node_idx
+        rel_path = f"{parent_path}/{bone_name}" if parent_path else bone_name
+        self.bone_path_to_node[rel_path] = node_idx
+        self.recompute_world_matrices()
+        return node_idx
+
+    def recompute_world_matrices(self) -> None:
+        ident = [[1.0 if r == c else 0.0 for c in range(4)] for r in range(4)]
+
+        def visit(idx: int, parent_world: list[list[float]]) -> None:
+            node = self.nodes[idx]
+            local = _trs_to_rows(
+                node.get("translation", [0.0, 0.0, 0.0]),
+                node.get("rotation", [0.0, 0.0, 0.0, 1.0]),
+                node.get("scale", [1.0, 1.0, 1.0]),
+            )
+            world = _mul_rows(parent_world, local)
+            self.node_world_rows[idx] = world
+            for child_idx in node.get("children", []):
+                visit(child_idx, world)
+
+        visit(0, ident)
+
+    def register_texture(self, tex_data: Any, path_id: int) -> dict[str, Any] | None:
+        if tex_data is None:
+            return None
+        tname = getattr(tex_data, "m_Name", "") or f"texture_{path_id}"
+        cache_key = (tname, path_id)
+        if cache_key in self.texture_cache:
+            return self.texture_cache[cache_key]
+
+        image = getattr(tex_data, "image", None)
+        if image is None:
+            return None
+
+        filename = f"{safe_name(tname)}.png"
+        out_path = self.textures_dir / filename
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+
+        buf = io.BytesIO()
+        image.save(buf, format="PNG")
+        png_bytes = buf.getvalue()
+        out_path.write_bytes(png_bytes)
+
+        alpha_channel = image.getchannel("A") if "A" in image.getbands() else None
+        alpha_extrema = alpha_channel.getextrema() if alpha_channel is not None else None
+        has_transparency = bool(alpha_extrema is not None and alpha_extrema[0] < 250)
+
+        bv_idx = self.add_buffer_view(png_bytes)
+        img_idx = len(self.images)
+        self.images.append({"bufferView": bv_idx, "mimeType": "image/png", "name": tname})
+        tex_idx = len(self.textures)
+        self.textures.append({"sampler": 0, "source": img_idx, "name": tname})
+
+        info = {
+            "name": tname,
+            "path_id": path_id,
+            "file": filename,
+            "texture_index": tex_idx,
+            "has_transparency": has_transparency,
+            "width": image.width,
+            "height": image.height,
+        }
+        self.texture_cache[cache_key] = info
+        return info
+
+    def register_material(
+        self,
+        material: Any | None,
+        *,
+        fallback_name: str = "material",
+        override_texture: tuple[Any | None, int] | None = None,
+        force_blend: bool = False,
+    ) -> tuple[int, dict[str, Any]]:
+        mat_name = (getattr(material, "m_Name", "") or fallback_name) if material is not None else fallback_name
+        tex_data: Any | None = None
+        tex_pid = 0
+
+        if override_texture is not None and override_texture[0] is not None:
+            tex_data, tex_pid = override_texture
+        elif material is not None:
+            tex_data, tex_pid = material_base_texture(material, self.resolver)
+            if tex_data is not None and (getattr(tex_data, "m_Name", "") or "").startswith("Default"):
+                tex_data = None
+                tex_pid = 0
+
+        tex_info = self.register_texture(tex_data, tex_pid) if tex_data is not None else None
+        cache_key = (f"{mat_name}:{int(force_blend)}", tex_info["path_id"] if tex_info else 0)
+        if cache_key in self.material_cache:
+            return self.material_cache[cache_key], {"name": mat_name, "texture": tex_info["name"] if tex_info else None}
+
+        mat_json: dict[str, Any] = {
+            "name": mat_name,
+            "pbrMetallicRoughness": {"metallicFactor": 0.0, "roughnessFactor": 0.92},
             "doubleSided": True,
         }
-        if base_texture_index is not None:
-            material_json["pbrMetallicRoughness"]["baseColorTexture"] = {"index": base_texture_index}
-        if preferred is not None and preferred["property"] in {"_BaseMap", "_MainTex", "_BaseColorMap", "_BaseColorTex", "_Diffuse"}:
-            if preferred.get("has_transparency"):
-                material_json["alphaMode"] = "BLEND"
-        materials_json.append(material_json)
-        summary = {"name": material_name, "textures": exported_infos}
-        if fallback_material_name is not None:
-            summary["fallback_material_name"] = fallback_material_name
-        material_summaries.append(summary)
-
-    if not materials_json:
-        materials_json.append(
-            {
-                "name": "default_material",
-                "pbrMetallicRoughness": {"baseColorFactor": [1.0, 1.0, 1.0, 1.0], "metallicFactor": 0.0, "roughnessFactor": 1.0},
-                "doubleSided": True,
-            }
-        )
-    return material_summaries, [materials_json, images_json, textures_json]
-
-
-def resolve_bone_hierarchy(smr_bones_pptrlist, resolver: DependencyResolver) -> list[dict[str, Any]]:
-    bones: list[dict[str, Any]] = []
-    path_id_to_bone_idx: dict[int, int] = {}
-
-    for index, bone_pptr in enumerate(smr_bones_pptrlist):
-        transform = read_pptr(bone_pptr, resolver, {"Transform"})
-        if transform is None:
-            bones.append(
-                {
-                    "name": f"bone_{index}",
-                    "path_id": pptr_path_id(bone_pptr),
-                    "local_pos": [0.0, 0.0, 0.0],
-                    "local_rot": [0.0, 0.0, 0.0, 1.0],
-                    "local_scale": [1.0, 1.0, 1.0],
-                    "parent_idx": -1,
-                }
-            )
-            continue
-
-        go = read_pptr(getattr(transform, "m_GameObject", None), resolver, {"GameObject"})
-        name = getattr(go, "m_Name", f"bone_{index}") if go is not None else f"bone_{index}"
-        lp = vec3_from_obj(getattr(transform, "m_LocalPosition", None), (0.0, 0.0, 0.0))
-        lr = quat_from_obj(getattr(transform, "m_LocalRotation", None))
-        ls = vec3_from_obj(getattr(transform, "m_LocalScale", None), (1.0, 1.0, 1.0))
-        path_id = pptr_path_id(bone_pptr)
-        bones.append(
-            {
-                "name": name,
-                "path_id": path_id,
-                "local_pos": unity_to_gltf_vec3(lp),
-                "local_rot": unity_to_gltf_quat(lr),
-                "local_scale": ls,
-                "parent_idx": -1,
-            }
-        )
-        path_id_to_bone_idx[path_id] = index
-
-    for index, bone_pptr in enumerate(smr_bones_pptrlist):
-        transform = read_pptr(bone_pptr, resolver, {"Transform"})
-        if transform is None:
-            continue
-        father = getattr(transform, "m_Father", None)
-        father_path_id = pptr_path_id(father)
-        bones[index]["parent_idx"] = path_id_to_bone_idx.get(father_path_id, -1)
-
-    return bones
-
-
-def matrix_to_gltf_columns(matrix: Any) -> list[float]:
-    rows = [
-        [float(getattr(matrix, "e00", 1.0)), float(getattr(matrix, "e01", 0.0)), float(getattr(matrix, "e02", 0.0)), float(getattr(matrix, "e03", 0.0))],
-        [float(getattr(matrix, "e10", 0.0)), float(getattr(matrix, "e11", 1.0)), float(getattr(matrix, "e12", 0.0)), float(getattr(matrix, "e13", 0.0))],
-        [float(getattr(matrix, "e20", 0.0)), float(getattr(matrix, "e21", 0.0)), float(getattr(matrix, "e22", 1.0)), float(getattr(matrix, "e23", 0.0))],
-        [float(getattr(matrix, "e30", 0.0)), float(getattr(matrix, "e31", 0.0)), float(getattr(matrix, "e32", 0.0)), float(getattr(matrix, "e33", 1.0))],
-    ]
-    signs = [-1.0, 1.0, 1.0, 1.0]
-    converted = [[rows[row][col] * signs[row] * signs[col] for col in range(4)] for row in range(4)]
-    return [converted[row][col] for col in range(4) for row in range(4)]
-
-
-def columns_to_rows(values: list[float]) -> list[list[float]]:
-    return [[values[col * 4 + row] for col in range(4)] for row in range(4)]
-
-
-def rows_to_columns(rows: list[list[float]]) -> list[float]:
-    return [rows[row][col] for col in range(4) for row in range(4)]
-
-
-def invert_matrix4_columns(values: list[float]) -> list[float]:
-    matrix = columns_to_rows(values)
-    augmented = [row[:] + [1.0 if row_index == col_index else 0.0 for col_index in range(4)] for row_index, row in enumerate(matrix)]
-
-    for col in range(4):
-        pivot = max(range(col, 4), key=lambda row: abs(augmented[row][col]))
-        if abs(augmented[pivot][col]) < 1e-12:
-            raise ValueError("Matrix is not invertible")
-        if pivot != col:
-            augmented[col], augmented[pivot] = augmented[pivot], augmented[col]
-
-        scale = augmented[col][col]
-        augmented[col] = [value / scale for value in augmented[col]]
-        for row in range(4):
-            if row == col:
-                continue
-            factor = augmented[row][col]
-            if factor:
-                augmented[row] = [value - factor * augmented[col][index] for index, value in enumerate(augmented[row])]
-
-    return rows_to_columns([row[4:] for row in augmented])
-
-
-def build_gltf(
-    mesh: Any,
-    target: dict[str, Any],
-    out_dir: Path,
-    resolver: DependencyResolver,
-    lookup: BundleAssetLookup,
-    *,
-    force_static: bool = False,
-    skeleton_source: str = "local",
-) -> tuple[dict[str, Any], bytes, dict[str, Any]]:
-    from UnityPy.helpers.MeshHelper import MeshHandler  # type: ignore
-
-    handler = MeshHandler(mesh)
-    handler.process()
-
-    vertices = list(getattr(handler, "m_Vertices", []) or [])
-    if not vertices:
-        raise RuntimeError("Mesh has no vertices after MeshHandler.process()")
-    normals = list(getattr(handler, "m_Normals", []) or [])
-    uvs = list(getattr(handler, "m_UV0", []) or [])
-    bone_indices = list(getattr(handler, "m_BoneIndices", []) or [])
-    bone_weights = list(getattr(handler, "m_BoneWeights", []) or [])
-    triangle_groups = list(handler.get_triangles() or [])
-    if not triangle_groups:
-        raise RuntimeError("Mesh has no triangle data")
-
-    print(f"Mesh '{object_name(mesh, 'mesh', resolver)}' has {len(vertices)} vertices across {len(triangle_groups)} submesh(es)")
-
-    material_summaries, material_payload = collect_materials(
-        target["materials"],
-        out_dir,
-        resolver,
-        lookup,
-        target.get("texture_hint_names", [target["renderer_name"]]),
-    )
-    materials_json, images_json, textures_json = material_payload
-
-    buffer = bytearray()
-    buffer_views: list[dict[str, Any]] = []
-    accessors: list[dict[str, Any]] = []
-
-    def align_buffer() -> None:
-        padding = (-len(buffer)) % 4
-        if padding:
-            buffer.extend(b"\x00" * padding)
-
-    def add_accessor(raw: bytes, count: int, component_type: int, accessor_type: str, *, min_vals=None, max_vals=None, target=None):
-        align_buffer()
-        offset = len(buffer)
-        buffer.extend(raw)
-        view = {"buffer": 0, "byteOffset": offset, "byteLength": len(raw)}
-        if target is not None:
-            view["target"] = target
-        buffer_views.append(view)
-        accessor = {
-            "bufferView": len(buffer_views) - 1,
-            "componentType": component_type,
-            "count": count,
-            "type": accessor_type,
-        }
-        if min_vals is not None:
-            accessor["min"] = min_vals
-        if max_vals is not None:
-            accessor["max"] = max_vals
-        accessors.append(accessor)
-        return len(accessors) - 1
-
-    converted_positions = [unity_to_gltf_vec3(v) for v in vertices]
-    position_bytes = b"".join(struct.pack("<3f", *value) for value in converted_positions)
-    mins = [min(point[i] for point in converted_positions) for i in range(3)]
-    maxs = [max(point[i] for point in converted_positions) for i in range(3)]
-    position_accessor = add_accessor(position_bytes, len(converted_positions), 5126, "VEC3", min_vals=mins, max_vals=maxs, target=34962)
-
-    if normals:
-        converted_normals = [unity_to_gltf_vec3(n[:3]) for n in normals]
-    else:
-        converted_normals = [[0.0, 1.0, 0.0] for _ in vertices]
-    normal_accessor = add_accessor(
-        b"".join(struct.pack("<3f", *value) for value in converted_normals),
-        len(converted_normals),
-        5126,
-        "VEC3",
-        target=34962,
-    )
-
-    converted_uvs = []
-    if uvs:
-        for uv in uvs:
-            converted_uvs.append([float(uv[0]), 1.0 - float(uv[1])])
-    else:
-        converted_uvs = [[0.0, 0.0] for _ in vertices]
-    uv_accessor = add_accessor(
-        b"".join(struct.pack("<2f", *value) for value in converted_uvs),
-        len(converted_uvs),
-        5126,
-        "VEC2",
-        target=34962,
-    )
-
-    joints_accessor = None
-    weights_accessor = None
-    can_skin = bool(not force_static and target["bones"] and bone_indices and bone_weights)
-    if can_skin:
-        fixed_indices: list[tuple[int, int, int, int]] = []
-        fixed_weights: list[tuple[float, float, float, float]] = []
-        for raw_indices, raw_weights in zip(bone_indices, bone_weights):
-            indices = [max(0, int(value)) for value in (list(raw_indices)[:4] + [0, 0, 0, 0])[:4]]
-            weights = [max(0.0, float(value)) for value in (list(raw_weights)[:4] + [0.0, 0.0, 0.0, 0.0])[:4]]
-            total = sum(weights)
-            if total > 0.0:
-                weights = [value / total for value in weights]
-            fixed_indices.append((indices[0], indices[1], indices[2], indices[3]))
-            fixed_weights.append((weights[0], weights[1], weights[2], weights[3]))
-        joints_accessor = add_accessor(
-            b"".join(struct.pack("<4H", *value) for value in fixed_indices),
-            len(fixed_indices),
-            5123,
-            "VEC4",
-            target=34962,
-        )
-        weights_accessor = add_accessor(
-            b"".join(struct.pack("<4f", *value) for value in fixed_weights),
-            len(fixed_weights),
-            5126,
-            "VEC4",
-            target=34962,
-        )
-
-    primitives: list[dict[str, Any]] = []
-    total_faces = 0
-    for submesh_index, triangles in enumerate(triangle_groups):
-        flat_indices: list[int] = []
-        for a, b, c in triangles:
-            flat_indices.extend([int(c), int(b), int(a)])
-        total_faces += len(triangles)
-        if not flat_indices:
-            continue
-        index_accessor = add_accessor(
-            b"".join(struct.pack("<I", value) for value in flat_indices),
-            len(flat_indices),
-            5125,
-            "SCALAR",
-            target=34963,
-        )
-        primitive = {
-            "attributes": {
-                "POSITION": position_accessor,
-                "NORMAL": normal_accessor,
-                "TEXCOORD_0": uv_accessor,
-            },
-            "indices": index_accessor,
-            "material": min(submesh_index, len(materials_json) - 1),
-            "mode": 4,
-        }
-        if joints_accessor is not None and weights_accessor is not None:
-            primitive["attributes"]["JOINTS_0"] = joints_accessor
-            primitive["attributes"]["WEIGHTS_0"] = weights_accessor
-        primitives.append(primitive)
-
-    nodes = [{"name": target["renderer_name"], "mesh": 0}]
-    scene_nodes = [0]
-    skins = []
-    skin_used = False
-    if can_skin:
-        bones = resolve_bone_hierarchy(target["bones"], resolver)
-        bind_poses = list(getattr(mesh, "m_BindPose", []) or [])
-        if bones and bind_poses and len(bind_poses) >= len(bones):
-            converted_bind_poses = [matrix_to_gltf_columns(bind_pose) for bind_pose in bind_poses[: len(bones)]]
-            if skeleton_source == "bind-pose":
-                for bone, bind_pose in zip(bones, converted_bind_poses):
-                    nodes.append({"name": bone["name"], "matrix": invert_matrix4_columns(bind_pose)})
-                    scene_nodes.append(len(nodes) - 1)
-            else:
-                for bone in bones:
-                    node = {
-                        "name": bone["name"],
-                        "translation": bone["local_pos"],
-                        "rotation": bone["local_rot"],
-                        "scale": bone["local_scale"],
-                    }
-                    nodes.append(node)
-                for bone_index, bone in enumerate(bones):
-                    parent_idx = bone["parent_idx"]
-                    if parent_idx >= 0:
-                        nodes[parent_idx + 1].setdefault("children", []).append(bone_index + 1)
-                    else:
-                        nodes[0].setdefault("children", []).append(bone_index + 1)
-
-            bind_bytes = b"".join(struct.pack("<16f", *bind_pose) for bind_pose in converted_bind_poses)
-            bind_accessor = add_accessor(bind_bytes, len(bones), 5126, "MAT4")
-            skins.append({"name": "skin", "joints": [index + 1 for index in range(len(bones))], "inverseBindMatrices": bind_accessor})
-            nodes[0]["skin"] = 0
-            skin_used = True
+        if tex_info is not None:
+            mat_json["pbrMetallicRoughness"]["baseColorTexture"] = {"index": tex_info["texture_index"]}
+            if force_blend or tex_info["has_transparency"]:
+                mat_json["alphaMode"] = "BLEND"
         else:
-            print("Skinning data incomplete; exporting static mesh only")
-    elif force_static:
-        print("Skinning disabled by request; exporting static mesh only")
-    else:
-        print("Bone weights/bone list unavailable; exporting static mesh only")
+            mat_json["pbrMetallicRoughness"]["baseColorFactor"] = [0.95, 0.95, 0.95, 1.0]
 
-    gltf_json = {
-        "asset": {"version": "2.0", "generator": "hkia-extract"},
-        "scene": 0,
-        "scenes": [{"name": "scene", "nodes": scene_nodes}],
-        "nodes": nodes,
-        "meshes": [{"name": object_name(mesh, "character", resolver), "primitives": primitives}],
-        "materials": materials_json,
-        "buffers": [{"byteLength": len(buffer)}],
-        "bufferViews": buffer_views,
-        "accessors": accessors,
-    }
-    if images_json:
-        gltf_json["images"] = images_json
-        gltf_json["textures"] = textures_json
-    if skins:
-        gltf_json["skins"] = skins
+        mat_idx = len(self.materials)
+        self.materials.append(mat_json)
+        self.material_cache[cache_key] = mat_idx
+        return mat_idx, {"name": mat_name, "texture": tex_info["name"] if tex_info else None}
 
-    metadata = {
-        "mesh_name": object_name(mesh, "character", resolver),
-        "renderer_name": target["renderer_name"],
-        "vertex_count": len(vertices),
-        "submesh_count": len(primitives),
-        "triangle_count": total_faces,
-        "skin_used": skin_used,
-        "skin_requested": bool(target["bones"] and bone_indices and bone_weights),
-        "skin_forced_static": force_static,
-        "skeleton_source": skeleton_source if skin_used else None,
-        "bone_count": len(target["bones"]),
-        "bone_index_count": len(bone_indices),
-        "bone_weight_count": len(bone_weights),
-        "bind_pose_count": len(getattr(mesh, "m_BindPose", []) or []),
-        "materials": material_summaries,
-    }
-    return gltf_json, bytes(buffer), metadata
+    def add_mesh_geometry(
+        self,
+        mesh: Any,
+        material_indices: list[int],
+        *,
+        skinned: bool = False,
+        mesh_label: str = "mesh",
+    ) -> tuple[int, int, int]:
+        from UnityPy.helpers.MeshHelper import MeshHandler  # type: ignore
 
-
-def build_multi_gltf(
-    parts: list[dict[str, Any]],
-    out_dir: Path,
-    resolver: DependencyResolver,
-    lookup: BundleAssetLookup,
-) -> tuple[dict[str, Any], bytes, dict[str, Any]]:
-    from UnityPy.helpers.MeshHelper import MeshHandler  # type: ignore
-
-    buffer = bytearray()
-    buffer_views: list[dict[str, Any]] = []
-    accessors: list[dict[str, Any]] = []
-    meshes_json: list[dict[str, Any]] = []
-    nodes: list[dict[str, Any]] = [{"name": "character", "children": []}]
-    materials_json: list[dict[str, Any]] = []
-    images_json: list[dict[str, Any]] = []
-    textures_json: list[dict[str, Any]] = []
-    parts_metadata: list[dict[str, Any]] = []
-    total_vertices = 0
-    total_triangles = 0
-
-    def align_buffer() -> None:
-        padding = (-len(buffer)) % 4
-        if padding:
-            buffer.extend(b"\x00" * padding)
-
-    def add_accessor(raw: bytes, count: int, component_type: int, accessor_type: str, *, min_vals=None, max_vals=None, target=None):
-        align_buffer()
-        offset = len(buffer)
-        buffer.extend(raw)
-        view = {"buffer": 0, "byteOffset": offset, "byteLength": len(raw)}
-        if target is not None:
-            view["target"] = target
-        buffer_views.append(view)
-        accessor = {
-            "bufferView": len(buffer_views) - 1,
-            "componentType": component_type,
-            "count": count,
-            "type": accessor_type,
-        }
-        if min_vals is not None:
-            accessor["min"] = min_vals
-        if max_vals is not None:
-            accessor["max"] = max_vals
-        accessors.append(accessor)
-        return len(accessors) - 1
-
-    for part in parts:
-        mesh = part["mesh"]
         handler = MeshHandler(mesh)
         handler.process()
 
         vertices = list(getattr(handler, "m_Vertices", []) or [])
         if not vertices:
-            raise RuntimeError(f"Mesh {object_name(mesh, 'mesh', resolver)} has no vertices")
+            raise RuntimeError(f"Mesh '{mesh_label}' has no vertices")
         normals = list(getattr(handler, "m_Normals", []) or [])
         uvs = list(getattr(handler, "m_UV0", []) or [])
+        bone_indices = list(getattr(handler, "m_BoneIndices", []) or [])
+        bone_weights = list(getattr(handler, "m_BoneWeights", []) or [])
         triangle_groups = list(handler.get_triangles() or [])
         if not triangle_groups:
-            raise RuntimeError(f"Mesh {object_name(mesh, 'mesh', resolver)} has no triangle data")
-
-        print(f"Adding multi-part mesh '{object_name(mesh, 'mesh', resolver)}' ({part['part_name']})")
-
-        material_summaries, material_payload = collect_materials(
-            part["materials"],
-            out_dir,
-            resolver,
-            lookup,
-            part.get("texture_hint_names", [part["renderer_name"]]),
-        )
-        local_materials, local_images, local_textures = material_payload
-        image_offset = len(images_json)
-        texture_offset = len(textures_json)
-        material_offset = len(materials_json)
-
-        images_json.extend(copy.deepcopy(local_images))
-        for texture in local_textures:
-            texture_json = copy.deepcopy(texture)
-            texture_json["source"] = texture_json.get("source", 0) + image_offset
-            textures_json.append(texture_json)
-        for material in local_materials:
-            material_json = copy.deepcopy(material)
-            base_color = material_json.get("pbrMetallicRoughness", {}).get("baseColorTexture")
-            if base_color is not None:
-                base_color["index"] += texture_offset
-            materials_json.append(material_json)
+            raise RuntimeError(f"Mesh '{mesh_label}' has no triangle data")
 
         converted_positions = [unity_to_gltf_vec3(v) for v in vertices]
-        position_bytes = b"".join(struct.pack("<3f", *value) for value in converted_positions)
-        mins = [min(point[i] for point in converted_positions) for i in range(3)]
-        maxs = [max(point[i] for point in converted_positions) for i in range(3)]
-        position_accessor = add_accessor(position_bytes, len(converted_positions), 5126, "VEC3", min_vals=mins, max_vals=maxs, target=34962)
+        mins = [min(pt[i] for pt in converted_positions) for i in range(3)]
+        maxs = [max(pt[i] for pt in converted_positions) for i in range(3)]
+        pos_acc = self.add_accessor(
+            b"".join(struct.pack("<3f", *pt) for pt in converted_positions),
+            len(converted_positions),
+            5126,
+            "VEC3",
+            min_vals=mins,
+            max_vals=maxs,
+            target=34962,
+        )
 
-        if normals:
-            converted_normals = [unity_to_gltf_vec3(n[:3]) for n in normals]
+        if normals and len(normals) == len(vertices):
+            converted_normals = []
+            for n in normals:
+                nx, ny, nz = unity_to_gltf_vec3(n[:3])
+                ln = math.sqrt(nx * nx + ny * ny + nz * nz)
+                if ln > 1e-6:
+                    converted_normals.append([nx / ln, ny / ln, nz / ln])
+                else:
+                    converted_normals.append([0.0, 1.0, 0.0])
         else:
             converted_normals = [[0.0, 1.0, 0.0] for _ in vertices]
-        normal_accessor = add_accessor(
-            b"".join(struct.pack("<3f", *value) for value in converted_normals),
+        norm_acc = self.add_accessor(
+            b"".join(struct.pack("<3f", *n) for n in converted_normals),
             len(converted_normals),
             5126,
             "VEC3",
             target=34962,
         )
 
-        if uvs:
+        if uvs and len(uvs) == len(vertices):
             converted_uvs = [[float(uv[0]), 1.0 - float(uv[1])] for uv in uvs]
         else:
             converted_uvs = [[0.0, 0.0] for _ in vertices]
-        uv_accessor = add_accessor(
-            b"".join(struct.pack("<2f", *value) for value in converted_uvs),
+        uv_acc = self.add_accessor(
+            b"".join(struct.pack("<2f", *uv) for uv in converted_uvs),
             len(converted_uvs),
             5126,
             "VEC2",
             target=34962,
         )
 
+        joints_acc = None
+        weights_acc = None
+        actually_skinned = False
+        if skinned:
+            if bone_indices and bone_weights and len(bone_indices) == len(vertices) and len(bone_weights) == len(vertices):
+                fixed_idx = []
+                fixed_w = []
+                for raw_i, raw_w in zip(bone_indices, bone_weights):
+                    inds = [max(0, int(v)) for v in (list(raw_i)[:4] + [0, 0, 0, 0])[:4]]
+                    ws = [max(0.0, float(v)) for v in (list(raw_w)[:4] + [0.0, 0.0, 0.0, 0.0])[:4]]
+                    tot = sum(ws)
+                    if tot > 0.0:
+                        ws = [v / tot for v in ws]
+                    else:
+                        ws = [1.0, 0.0, 0.0, 0.0]
+                    fixed_idx.append(tuple(inds))
+                    fixed_w.append(tuple(ws))
+                actually_skinned = True
+            elif bone_indices and len(bone_indices) == len(vertices):
+                # Unity 1-bone-per-vertex optimization: BlendIndices channel present (dim=1), BlendWeights omitted (implicit weight=1.0)
+                fixed_idx = []
+                for raw_i in bone_indices:
+                    i0 = max(0, int(raw_i[0])) if raw_i else 0
+                    fixed_idx.append((i0, 0, 0, 0))
+                fixed_w = [(1.0, 0.0, 0.0, 0.0)] * len(vertices)
+                actually_skinned = True
+            elif skinned == "rigid":
+                # Single-bone rigid SkinnedMeshRenderer with neither indices nor weights
+                fixed_idx = [(0, 0, 0, 0)] * len(vertices)
+                fixed_w = [(1.0, 0.0, 0.0, 0.0)] * len(vertices)
+                actually_skinned = True
+
+            if actually_skinned:
+                joints_acc = self.add_accessor(
+                    b"".join(struct.pack("<4H", *v) for v in fixed_idx),
+                    len(fixed_idx),
+                    5123,
+                    "VEC4",
+                    target=34962,
+                )
+                weights_acc = self.add_accessor(
+                    b"".join(struct.pack("<4f", *v) for v in fixed_w),
+                    len(fixed_w),
+                    5126,
+                    "VEC4",
+                    target=34962,
+                )
+
         primitives: list[dict[str, Any]] = []
-        part_triangles = 0
-        for submesh_index, triangles in enumerate(triangle_groups):
-            flat_indices: list[int] = []
+        tri_count = 0
+        for sub_idx, triangles in enumerate(triangle_groups):
+            flat: list[int] = []
             for a, b, c in triangles:
-                flat_indices.extend([int(c), int(b), int(a)])
-            part_triangles += len(triangles)
-            if not flat_indices:
+                flat.extend((int(c), int(b), int(a)))
+            if not flat:
                 continue
-            index_accessor = add_accessor(
-                b"".join(struct.pack("<I", value) for value in flat_indices),
-                len(flat_indices),
+            tri_count += len(triangles)
+            idx_acc = self.add_accessor(
+                b"".join(struct.pack("<I", v) for v in flat),
+                len(flat),
                 5125,
                 "SCALAR",
                 target=34963,
             )
-            primitives.append(
-                {
-                    "attributes": {
-                        "POSITION": position_accessor,
-                        "NORMAL": normal_accessor,
-                        "TEXCOORD_0": uv_accessor,
-                    },
-                    "indices": index_accessor,
-                    "material": material_offset + min(submesh_index, len(local_materials) - 1),
-                    "mode": 4,
-                }
+            prim: dict[str, Any] = {
+                "attributes": {
+                    "POSITION": pos_acc,
+                    "NORMAL": norm_acc,
+                    "TEXCOORD_0": uv_acc,
+                },
+                "indices": idx_acc,
+                "material": material_indices[min(sub_idx, len(material_indices) - 1)],
+                "mode": 4,
+            }
+            if joints_acc is not None and weights_acc is not None:
+                prim["attributes"]["JOINTS_0"] = joints_acc
+                prim["attributes"]["WEIGHTS_0"] = weights_acc
+            primitives.append(prim)
+
+        mesh_idx = len(self.meshes)
+        self.meshes.append({"name": mesh_label, "primitives": primitives})
+        self.total_vertices += len(vertices)
+        self.total_triangles += tri_count
+        return mesh_idx, len(vertices), tri_count, actually_skinned
+
+    def add_skinned_part(
+        self,
+        part_name: str,
+        mesh: Any,
+        bone_pptrs: list[Any],
+        materials: list[Any],
+        *,
+        override_texture: tuple[Any | None, int] | None = None,
+    ) -> None:
+        mesh_name = getattr(mesh, "m_Name", "") or part_name
+        mat_indices: list[int] = []
+        mat_summaries: list[dict[str, Any]] = []
+        for idx, mat in enumerate(materials or [None]):
+            mi, ms = self.register_material(mat, fallback_name=f"{part_name}_mat_{idx}", override_texture=override_texture)
+            mat_indices.append(mi)
+            mat_summaries.append(ms)
+
+        bind_poses = list(getattr(mesh, "m_BindPose", []) or [])
+        can_skin = bool(bind_poses and (len(bone_pptrs) > 0 or len(self.bone_name_to_node) > 0))
+        skin_mode: Any = False
+        if can_skin:
+            skin_mode = "rigid" if len(bone_pptrs) == 1 else True
+
+        mesh_idx, vcount, tcount, actually_skinned = self.add_mesh_geometry(mesh, mat_indices, skinned=skin_mode, mesh_label=mesh_name)
+        can_skin = bool(can_skin and actually_skinned)
+
+        skin_idx = None
+        max_bind_err = 0.0
+        joint_count = 0
+        if can_skin:
+            joint_node_indices: list[int] = []
+            converted_ibms: list[list[float]] = []
+            if bone_pptrs and len(bind_poses) >= len(bone_pptrs):
+                for bone_pptr, bp in zip(bone_pptrs, bind_poses[: len(bone_pptrs)]):
+                    tr = self.resolver.read_pptr(bone_pptr, {"Transform"})
+                    if tr is not None:
+                        joint_idx = self.ensure_bone_from_transform(tr)
+                    else:
+                        joint_idx = self.bone_name_to_node.get("jnt_root", 0)
+                    joint_node_indices.append(joint_idx)
+                    ibm = matrix_to_gltf_columns(bp)
+                    converted_ibms.append(ibm)
+                    world = self.node_world_rows.get(joint_idx)
+                    if world is not None:
+                        prod = _mul_rows(world, _cols_to_rows(ibm))
+                        max_bind_err = max(max_bind_err, _max_identity_err(prod))
+            else:
+                # MeshFilter-only avatar mesh with m_BindPose: match each inverse bind matrix directly to the rig bone
+                # whose world_matrix * invBind ≈ Identity!
+                default_joint = self.bone_name_to_node.get("jnt_head", self.bone_name_to_node.get("jnt_root", 0))
+                for bp in bind_poses:
+                    ibm = matrix_to_gltf_columns(bp)
+                    ibm_rows = _cols_to_rows(ibm)
+                    best_idx = default_joint
+                    best_err = 1e9
+                    for nidx in self.bone_name_to_node.values():
+                        world = self.node_world_rows.get(nidx)
+                        if world is None:
+                            continue
+                        err = _max_identity_err(_mul_rows(world, ibm_rows))
+                        if err < best_err:
+                            best_err = err
+                            best_idx = nidx
+                    joint_node_indices.append(best_idx)
+                    converted_ibms.append(ibm)
+                    max_bind_err = max(max_bind_err, best_err)
+
+            joint_count = len(joint_node_indices)
+            ibm_acc = self.add_accessor(
+                b"".join(struct.pack("<16f", *m) for m in converted_ibms),
+                len(converted_ibms),
+                5126,
+                "MAT4",
             )
+            skin_idx = len(self.skins)
+            skin_def: dict[str, Any] = {
+                "name": f"skin_{part_name}",
+                "joints": joint_node_indices,
+                "inverseBindMatrices": ibm_acc,
+            }
+            if "jnt_root" in self.bone_name_to_node:
+                skin_def["skeleton"] = self.bone_name_to_node["jnt_root"]
+            self.skins.append(skin_def)
 
-        mesh_index = len(meshes_json)
-        meshes_json.append({"name": object_name(mesh, part["renderer_name"], resolver), "primitives": primitives})
-
-        node_index = len(nodes)
-        node = {"name": part["renderer_name"], "mesh": mesh_index}
-        node_transform = part.get("node_transform", {})
-        if "matrix" in node_transform:
-            node["matrix"] = node_transform["matrix"]
-        else:
-            node.update({key: value for key, value in node_transform.items() if key in {"translation", "rotation", "scale"}})
-        nodes.append(node)
-        nodes[0]["children"].append(node_index)
-
-        total_vertices += len(vertices)
-        total_triangles += part_triangles
-        parts_metadata.append(
+        self.add_node(part_name, parent_idx=0, mesh=mesh_idx, skin=skin_idx)
+        print(f"  + skinned part '{part_name}' ({mesh_name}): {vcount} verts, {tcount} tris, {joint_count} bones, bind_err={max_bind_err:.4f}")
+        self.parts_metadata.append(
             {
-                "part_name": part["part_name"],
-                "renderer_name": part["renderer_name"],
-                "mesh_name": object_name(mesh, part["renderer_name"], resolver),
-                "vertex_count": len(vertices),
-                "triangle_count": part_triangles,
-                "transform": node_transform,
-                "materials": material_summaries,
+                "part_name": part_name,
+                "mesh_name": mesh_name,
+                "skinned": skin_idx is not None,
+                "vertex_count": vcount,
+                "triangle_count": tcount,
+                "bone_count": joint_count,
+                "max_bind_err": round(max_bind_err, 5),
+                "materials": mat_summaries,
             }
         )
 
-    gltf_json = {
-        "asset": {"version": "2.0", "generator": "hkia-extract"},
-        "scene": 0,
-        "scenes": [{"name": "scene", "nodes": [0]}],
-        "nodes": nodes,
-        "meshes": meshes_json,
-        "materials": materials_json,
-        "buffers": [{"byteLength": len(buffer)}],
-        "bufferViews": buffer_views,
-        "accessors": accessors,
-    }
-    if images_json:
-        gltf_json["images"] = images_json
-        gltf_json["textures"] = textures_json
+    def add_static_attachment(
+        self,
+        node_name: str,
+        mesh: Any,
+        materials: list[Any],
+        *,
+        parent_node_idx: int,
+        translation: list[float] | None = None,
+        rotation: list[float] | None = None,
+        scale: list[float] | None = None,
+        override_texture: tuple[Any | None, int] | None = None,
+        force_blend: bool = False,
+        emote_tag: str | None = None,
+    ) -> int:
+        mesh_name = getattr(mesh, "m_Name", "") or node_name
+        mat_indices: list[int] = []
+        mat_summaries: list[dict[str, Any]] = []
+        for idx, mat in enumerate(materials or [None]):
+            mi, ms = self.register_material(
+                mat,
+                fallback_name=f"{node_name}_mat_{idx}",
+                override_texture=override_texture,
+                force_blend=force_blend,
+            )
+            mat_indices.append(mi)
+            mat_summaries.append(ms)
+
+        mesh_idx, vcount, tcount, _ = self.add_mesh_geometry(mesh, mat_indices, skinned=False, mesh_label=mesh_name)
+        node_idx = self.add_node(
+            node_name,
+            parent_idx=parent_node_idx,
+            translation=translation,
+            rotation=rotation,
+            scale=scale,
+            mesh=mesh_idx,
+        )
+        if emote_tag:
+            self.emote_nodes.setdefault(emote_tag, []).append(node_name)
+        self.parts_metadata.append(
+            {
+                "part_name": node_name,
+                "mesh_name": mesh_name,
+                "skinned": False,
+                "vertex_count": vcount,
+                "triangle_count": tcount,
+                "materials": mat_summaries,
+                "emote": emote_tag,
+            }
+        )
+        return node_idx
+
+    def add_animation_clip(self, decoded: dict[str, Any]) -> None:
+        times = decoded["times"]
+        duration = decoded["duration"]
+        full_time_acc = self.add_accessor(
+            b"".join(struct.pack("<f", t) for t in times),
+            len(times),
+            5126,
+            "SCALAR",
+            min_vals=[times[0]],
+            max_vals=[times[-1]],
+        )
+        const_time_acc: int | None = None
+
+        samplers: list[dict[str, Any]] = []
+        channels: list[dict[str, Any]] = []
+
+        for track in decoded["tracks"]:
+            is_const = track["constant"]
+            if is_const:
+                if const_time_acc is None:
+                    const_time_acc = self.add_accessor(
+                        struct.pack("<2f", 0.0, duration),
+                        2,
+                        5126,
+                        "SCALAR",
+                        min_vals=[0.0],
+                        max_vals=[duration],
+                    )
+                in_acc = const_time_acc
+            else:
+                in_acc = full_time_acc
+
+            values = track["values"]
+            path = track["path"]
+            if path == "rotation":
+                out_acc = self.add_accessor(
+                    b"".join(struct.pack("<4f", *v) for v in values),
+                    len(values),
+                    5126,
+                    "VEC4",
+                )
+            else:
+                out_acc = self.add_accessor(
+                    b"".join(struct.pack("<3f", *v) for v in values),
+                    len(values),
+                    5126,
+                    "VEC3",
+                )
+
+            sampler_idx = len(samplers)
+            samplers.append({"input": in_acc, "interpolation": "LINEAR", "output": out_acc})
+            channels.append({"sampler": sampler_idx, "target": {"node": track["node"], "path": path}})
+
+        if channels:
+            self.animations.append({"name": decoded["name"], "channels": channels, "samplers": samplers})
+
+    def finalize(self) -> tuple[dict[str, Any], bytes]:
+        gltf: dict[str, Any] = {
+            "asset": {"version": "2.0", "generator": "hkia-extract-v2"},
+            "scene": 0,
+            "scenes": [{"name": "scene", "nodes": [0]}],
+            "nodes": self.nodes,
+            "meshes": self.meshes,
+            "materials": self.materials,
+            "buffers": [{"byteLength": len(self.buffer)}],
+            "bufferViews": self.buffer_views,
+            "accessors": self.accessors,
+        }
+        if self.images:
+            gltf["samplers"] = [{"magFilter": 9729, "minFilter": 9987, "wrapS": 10497, "wrapT": 10497}]
+            gltf["images"] = self.images
+            gltf["textures"] = self.textures
+        if self.skins:
+            gltf["skins"] = self.skins
+        if self.animations:
+            gltf["animations"] = self.animations
+        return gltf, bytes(self.buffer)
+
+
+def _find_smr_for_mesh_name(
+    bundle_name: str,
+    mesh_name: str,
+    resolver: BundleResolver,
+) -> tuple[Any, Any, list[Any], list[Any]] | None:
+    """
+    Find (mesh, smr, bone_pptrs, materials) for `mesh_name` starting from `bundle_name`.
+    Follows external MeshFilter -> Mesh CAB bundle automatically when l_* bundles wrap a d_* FBX bundle.
+    """
+    env = resolver.load_bundle(bundle_name)
+    scene = BundleSceneIndex(env)
+
+    # 1. Direct SkinnedMeshRenderer in this bundle
+    for _, smr in scene.smrs:
+        mesh = resolver.read_pptr(smr.m_Mesh, {"Mesh"})
+        if mesh is not None and (getattr(mesh, "m_Name", "") or "") == mesh_name:
+            mats = [resolver.read_pptr(mp, {"Material"}) for mp in getattr(smr, "m_Materials", []) or []]
+            return mesh, smr, list(getattr(smr, "m_Bones", []) or []), mats
+
+    # 2. MeshFilter pointing to external bundle (e.g. l_chonkstyle_head_pompompurin -> d_* FBX bundle!)
+    for go_pid, mf in scene.go_to_mf.items():
+        ext_bundle = resolver.resolve_external_bundle_name(mf.m_Mesh)
+        if ext_bundle:
+            ext_res = _find_smr_for_mesh_name(ext_bundle, mesh_name, resolver)
+            if ext_res is not None:
+                mesh, smr, bones, ext_mats = ext_res
+                # Prefer non-generic materials from the wrapper bundle's MeshRenderer if present!
+                wrapper_mr = next((mr for _, mr in scene.mrs if pptr_path_id(mr.m_GameObject) == go_pid), None)
+                if wrapper_mr is not None:
+                    wrapper_mats = [resolver.read_pptr(mp, {"Material"}) for mp in getattr(wrapper_mr, "m_Materials", []) or []]
+                    has_real = any(m is not None and (getattr(m, "m_Name", "") or "") not in GENERIC_MATERIAL_NAMES for m in wrapper_mats)
+                    if has_real:
+                        ext_mats = wrapper_mats
+                return mesh, smr, bones, ext_mats
+
+    # 3. Direct MeshRenderer + MeshFilter (static fallback)
+    for _, mr in scene.mrs:
+        mf = scene.go_to_mf.get(pptr_path_id(mr.m_GameObject))
+        if mf is None:
+            continue
+        mesh = resolver.read_pptr(mf.m_Mesh, {"Mesh"})
+        if mesh is not None and (getattr(mesh, "m_Name", "") or "") == mesh_name:
+            mats = [resolver.read_pptr(mp, {"Material"}) for mp in getattr(mr, "m_Materials", []) or []]
+            return mesh, None, [], mats
+
+    # 4. Fallback: search matching Mesh name case-insensitively inside bundle SMRs
+    target_lower = mesh_name.lower()
+    for _, smr in scene.smrs:
+        mesh = resolver.read_pptr(smr.m_Mesh, {"Mesh"})
+        if mesh is not None and (getattr(mesh, "m_Name", "") or "").lower() == target_lower:
+            mats = [resolver.read_pptr(mp, {"Material"}) for mp in getattr(smr, "m_Materials", []) or []]
+            return mesh, smr, list(getattr(smr, "m_Bones", []) or []), mats
+
+    return None
+
+
+def _attach_emote_mesh_bundle(
+    builder: GltfBuilder,
+    resolver: BundleResolver,
+    *,
+    kind: str,
+    mesh_bundle_name: str,
+    tex_bundle_name: str | None,
+    mount_transform: dict[str, Any] | None,
+) -> None:
+    """Attach an EyeMeshSet or MouthMeshSet bundle under jnt_head with live-switchable EmoteA..E nodes."""
+    from UnityPy.helpers.MeshHelper import MeshHandler  # type: ignore
+
+    head_idx = builder.bone_name_to_node.get("jnt_head", 0)
+
+    override_tex: tuple[Any | None, int] | None = None
+    if tex_bundle_name:
+        try:
+            tex_env = resolver.load_bundle(tex_bundle_name)
+            override_tex = find_first_color_texture_in_bundle(tex_env)
+        except FileNotFoundError:
+            pass
+
+    mesh_env = resolver.load_bundle(mesh_bundle_name)
+    scene = BundleSceneIndex(mesh_env)
+
+    # Collect unique MeshRenderers sorted by name so EmoteA comes first
+    emote_items: list[tuple[str, Any, list[Any]]] = []
+    seen_mesh_names: set[str] = set()
+    for _, mr in scene.mrs:
+        go_pid = pptr_path_id(mr.m_GameObject)
+        mf = scene.go_to_mf.get(go_pid)
+        if mf is None:
+            continue
+        mesh = resolver.read_pptr(mf.m_Mesh, {"Mesh"})
+        if mesh is None:
+            continue
+        mname = getattr(mesh, "m_Name", "") or ""
+        gname = scene.go_names.get(go_pid, "") or mname or kind
+        dedup_key = mname or gname
+        if dedup_key in seen_mesh_names:
+            continue
+        seen_mesh_names.add(dedup_key)
+        mats = [resolver.read_pptr(mp, {"Material"}) for mp in getattr(mr, "m_Materials", []) or []]
+        emote_items.append((gname, mesh, mats))
+
+    if not emote_items:
+        return
+
+    emote_items.sort(key=lambda item: item[0])
+
+    # Detect world-space eye/mouth meshes (e.g. Aggretsuko, TOPHAT) whose vertices are already at head height (min_y > 0.35):
+    # Mount them via inv(world_matrix[jnt_head]) so they sit exact at rest AND follow jnt_head during animation!
+    sample_h = MeshHandler(emote_items[0][1])
+    sample_h.process()
+    sample_ys = [v[1] for v in (getattr(sample_h, "m_Vertices", []) or [])]
+    is_world_space = bool(sample_ys and min(sample_ys) > 0.35)
+
+    if is_world_space and head_idx in builder.node_world_rows:
+        inv_head = _rows_to_cols(_invert_rows4(builder.node_world_rows[head_idx]))
+        mount_idx = builder.add_node(f"{kind.capitalize()}Mount", parent_idx=head_idx, matrix=inv_head)
+        mount_desc = "world-space inv(jnt_head)"
+    else:
+        mount_pos = unity_to_gltf_vec3(mount_transform["pos"]) if mount_transform else [0.0, 0.0, 0.0]
+        mount_rot = unity_to_gltf_quat(mount_transform["rot"]) if mount_transform else unity_to_gltf_quat([0.5, -0.5, 0.5, 0.5])
+        mount_scale = mount_transform["scale"] if mount_transform else [1.0, 1.0, 1.0]
+        mount_idx = builder.add_node(
+            f"{kind.capitalize()}Mount",
+            parent_idx=head_idx,
+            translation=mount_pos,
+            rotation=mount_rot,
+            scale=mount_scale,
+        )
+        mount_desc = str(mount_transform["pos"]) if mount_transform else "origin"
+
+    for gname, mesh, mats in emote_items:
+        m = EMOTE_RE.search(gname) or EMOTE_RE.search(getattr(mesh, "m_Name", "") or "")
+        emote_tag = f"Emote{m.group(1)}" if m else "EmoteA"
+        is_default = emote_tag == "EmoteA"
+        use_override = None
+        if override_tex and override_tex[0] is not None:
+            has_real_tex = False
+            for mat in mats:
+                if mat is not None and (getattr(mat, "m_Name", "") or "") not in GENERIC_MATERIAL_NAMES:
+                    tx, _ = material_base_texture(mat, resolver)
+                    if tx is not None and not (getattr(tx, "m_Name", "") or "").startswith("Default"):
+                        has_real_tex = True
+                        break
+            if not has_real_tex:
+                use_override = override_tex
+
+        builder.add_static_attachment(
+            gname,
+            mesh,
+            mats,
+            parent_node_idx=mount_idx,
+            scale=[1.0, 1.0, 1.0] if is_default else [0.0, 0.0, 0.0],
+            override_texture=use_override,
+            force_blend=bool(use_override is not None),
+            emote_tag=emote_tag,
+        )
+    print(f"  + attached {len(emote_items)} {kind} emote mesh(es) under jnt_head (mount={mount_desc})")
+
+
+def _collect_and_embed_animations(
+    builder: GltfBuilder,
+    resolver: BundleResolver,
+    spec: dict[str, Any],
+    *,
+    max_clips: int = 16,
+) -> list[dict[str, Any]]:
+    style_key = spec["style"]
+    style_cfg = STYLE_RIGS[style_key]
+    crc_map = build_bone_crc_map(builder.bone_path_to_node)
+
+    # Order: 1) character-specific extra_anim_sources, 2) character_clips from style bundles, 3) core style clips, 4) preferred extra clips
+    wanted_order: list[tuple[str, list[str] | None]] = []
+    for src in spec.get("extra_anim_sources", []):
+        wanted_order.append(src)
+    for src in style_cfg.get("anim_sources", []):
+        wanted_order.append(src)
+
+    preferred_char_clips = set(spec.get("character_clips", []))
+    preferred_extra_clips = list(style_cfg.get("preferred_extra_clips", []))
+
+    collected_by_name: dict[str, Any] = {}
+    priority_names: list[str] = []
+
+    for bundle_name, explicit_names in wanted_order:
+        try:
+            env = resolver.load_bundle(bundle_name)
+        except FileNotFoundError:
+            continue
+        clip_objs: dict[str, Any] = {}
+        for obj in env.objects:
+            if obj.type.name != "AnimationClip":
+                continue
+            try:
+                clip = obj.read()
+            except Exception:
+                continue
+            cname = (getattr(clip, "m_Name", "") or "").strip()
+            if cname and cname != "Take 001":
+                clip_objs[cname] = clip
+
+        if explicit_names is not None:
+            for cname in explicit_names:
+                if cname in clip_objs and cname not in collected_by_name:
+                    collected_by_name[cname] = clip_objs[cname]
+                    priority_names.append(cname)
+        else:
+            for cname in list(preferred_char_clips) + preferred_extra_clips:
+                if cname in clip_objs and cname not in collected_by_name:
+                    collected_by_name[cname] = clip_objs[cname]
+                    if cname in preferred_char_clips:
+                        priority_names.insert(0, cname)
+                    else:
+                        priority_names.append(cname)
+
+    # Ensure character-specific clips are at the very front!
+    ordered_names = list(dict.fromkeys(priority_names))
+    embedded_meta: list[dict[str, Any]] = []
+    for cname in ordered_names:
+        if len(embedded_meta) >= max_clips:
+            break
+        decoded = decode_animation_clip(collected_by_name[cname], crc_map)
+        if decoded is None:
+            continue
+        builder.add_animation_clip(decoded)
+        embedded_meta.append(
+            {
+                "name": decoded["name"],
+                "duration": round(decoded["duration"], 3),
+                "tracks": len(decoded["tracks"]),
+            }
+        )
+    print(f"  + embedded {len(embedded_meta)} animation clip(s): {[m['name'] for m in embedded_meta]}")
+    return embedded_meta
+
+
+def extract_catalog_character(
+    char_key: str,
+    resolver: BundleResolver,
+    *,
+    slug_override: str | None = None,
+    outfit: str = "default",
+    max_clips: int = 16,
+) -> dict[str, Any]:
+    spec = CHARACTER_CATALOG[char_key]
+    display_name = spec["display_name"]
+    if outfit == "magical":
+        display_name = f"{display_name} (Magical Girl)"
+    slug = safe_name((slug_override or (f"{char_key}_magical" if outfit == "magical" else char_key)).lower())
+
+    out_dir = EXTRACTED / "characters" / slug
+    out_dir.mkdir(parents=True, exist_ok=True)
+    if (out_dir / "textures").is_dir():
+        shutil.rmtree(out_dir / "textures")
+
+    print(f"\n=== Extracting {display_name} ({char_key}, style={spec['style']}, outfit={outfit}) ===")
+    builder = GltfBuilder(out_dir, resolver)
+
+    if "prefab_bundle" in spec:
+        prefab_env = resolver.load_bundle(spec["prefab_bundle"])
+        prefab_scene = BundleSceneIndex(prefab_env)
+        root_t_pid = prefab_scene.find_transform_by_name(spec["prefab_root"])
+        if root_t_pid is None:
+            raise RuntimeError(f"Prefab root '{spec['prefab_root']}' not found in {spec['prefab_bundle']}")
+        jnt_root_pid = prefab_scene.find_transform_by_name("jnt_root", under_root=root_t_pid)
+        if jnt_root_pid is None:
+            raise RuntimeError(f"jnt_root not found under '{spec['prefab_root']}'")
+
+        builder.build_skeleton_from_scene(prefab_scene, jnt_root_pid)
+        desc_gos = prefab_scene.collect_descendant_go_pids(root_t_pid)
+
+        exclude_subs = list(spec.get("exclude_go_substrings", []))
+        if outfit == "magical":
+            exclude_subs = [s for s in exclude_subs if s != "MagicalGirl"]
+            exclude_subs.extend(["Shirt_Default", "Pants_Default", "FullBody_Default", "HeadAccessory_Default", "BodyAccessory_Default"])
+
+        mat_overrides = spec.get("material_overrides", {})
+
+        # 1. Add all SkinnedMeshRenderers under prefab_root
+        for _, smr in prefab_scene.smrs:
+            go_pid = pptr_path_id(smr.m_GameObject)
+            if go_pid not in desc_gos:
+                continue
+            gname = prefab_scene.go_names.get(go_pid, "")
+            if any(sub in gname for sub in exclude_subs):
+                continue
+            mesh = resolver.read_pptr(smr.m_Mesh, {"Mesh"})
+            if mesh is None:
+                continue
+            mats = []
+            for mp in getattr(smr, "m_Materials", []) or []:
+                mat = resolver.read_pptr(mp, {"Material"})
+                mname = getattr(mat, "m_Name", "") if mat is not None else ""
+                if mname in mat_overrides:
+                    ov_bundle, ov_mat_name = mat_overrides[mname]
+                    ov_scene = BundleSceneIndex(resolver.load_bundle(ov_bundle))
+                    ov_mat = ov_scene.materials_by_name.get(ov_mat_name)
+                    if ov_mat is not None:
+                        mat = ov_mat
+                mats.append(mat)
+            builder.add_skinned_part(
+                gname.replace("(Clone)", ""),
+                mesh,
+                list(getattr(smr, "m_Bones", []) or []),
+                mats,
+            )
+
+        # 2. Add any extra_skinned_parts (e.g. tails omitted from magicalgirl prefab)
+        for part in spec.get("extra_skinned_parts", []):
+            res = _find_smr_for_mesh_name(part["bundle"], part["mesh_name"], resolver)
+            if res is None:
+                continue
+            mesh, _, bones, mats = res
+            if part.get("material_name"):
+                b_scene = BundleSceneIndex(resolver.load_bundle(part["bundle"]))
+                ov_mat = b_scene.materials_by_name.get(part["material_name"])
+                if ov_mat is not None:
+                    mats = [ov_mat]
+            builder.add_skinned_part(part["part_name"], mesh, bones, mats)
+
+        # 3. Add static MeshRenderers attached under jnt_head (eyes, mouth, bow, flower, hat)
+        head_t_pid = prefab_scene.find_transform_by_name("jnt_head", under_root=root_t_pid)
+        head_node_idx = builder.bone_name_to_node.get("jnt_head", 0)
+        if head_t_pid is not None:
+            def attach_head_children(t_pid: int, parent_node_idx: int) -> None:
+                tr = prefab_scene.transforms.get(t_pid)
+                if tr is None:
+                    return
+                name = prefab_scene.transform_name(t_pid)
+                if name.startswith("jnt_") or any(sub in name for sub in exclude_subs):
+                    return
+                go_pid = pptr_path_id(tr.m_GameObject)
+                lp = unity_to_gltf_vec3(vec3_from_obj(getattr(tr, "m_LocalPosition", None), (0.0, 0.0, 0.0)))
+                lr = unity_to_gltf_quat(quat_from_obj(getattr(tr, "m_LocalRotation", None)))
+                ls = vec3_from_obj(getattr(tr, "m_LocalScale", None), (1.0, 1.0, 1.0))
+
+                mf = prefab_scene.go_to_mf.get(go_pid)
+                mr = next((m for _, m in prefab_scene.mrs if pptr_path_id(m.m_GameObject) == go_pid), None)
+                if mf is not None and mr is not None:
+                    mesh = resolver.read_pptr(mf.m_Mesh, {"Mesh"})
+                    if mesh is not None:
+                        mats = [resolver.read_pptr(mp, {"Material"}) for mp in getattr(mr, "m_Materials", []) or []]
+                        m = EMOTE_RE.search(name) or EMOTE_RE.search(getattr(mesh, "m_Name", "") or "")
+                        emote_tag = f"Emote{m.group(1)}" if m else None
+                        if emote_tag and emote_tag != "EmoteA":
+                            ls = [0.0, 0.0, 0.0]
+                        is_face_plate = ("Eye" in name or "Mouth" in name)
+                        cur_node_idx = builder.add_static_attachment(
+                            name,
+                            mesh,
+                            mats,
+                            parent_node_idx=parent_node_idx,
+                            translation=lp,
+                            rotation=lr,
+                            scale=ls,
+                            force_blend=is_face_plate,
+                            emote_tag=emote_tag,
+                        )
+                    else:
+                        cur_node_idx = builder.add_node(name, parent_idx=parent_node_idx, translation=lp, rotation=lr, scale=ls)
+                else:
+                    cur_node_idx = builder.add_node(name, parent_idx=parent_node_idx, translation=lp, rotation=lr, scale=ls)
+
+                for cpid in prefab_scene.children.get(t_pid, []):
+                    attach_head_children(cpid, cur_node_idx)
+
+            for cpid in prefab_scene.children.get(head_t_pid, []):
+                attach_head_children(cpid, head_node_idx)
+    else:
+        # Modular character assembly on BodyStyle skeleton!
+        style_cfg = STYLE_RIGS[spec["style"]]
+        rig_env = resolver.load_bundle(style_cfg["rig_bundle"])
+        rig_scene = BundleSceneIndex(rig_env)
+        jnt_root_pid = rig_scene.find_transform_by_name("jnt_root")
+        if jnt_root_pid is None:
+            raise RuntimeError(f"jnt_root not found in rig bundle '{style_cfg['rig_bundle']}'")
+        builder.build_skeleton_from_scene(rig_scene, jnt_root_pid)
+
+        for part in spec.get("skinned_parts", []):
+            res = _find_smr_for_mesh_name(part["bundle"], part["mesh_name"], resolver)
+            if res is None:
+                print(f"  ! WARNING: could not find part '{part['part_name']}' ({part['mesh_name']}) in {part['bundle']}")
+                continue
+            mesh, _, bones, mats = res
+            if part.get("material_name"):
+                b_scene = BundleSceneIndex(resolver.load_bundle(part["bundle"]))
+                ov_mat = b_scene.materials_by_name.get(part["material_name"])
+                if ov_mat is not None:
+                    mats = [ov_mat]
+            builder.add_skinned_part(part["part_name"], mesh, bones, mats)
+
+        # Parse HeadDefinition mounts for Eye/Mouth placement
+        mounts: dict[str, dict[str, Any]] = {}
+        if spec.get("head_def_bundle"):
+            hd_env = resolver.load_bundle(spec["head_def_bundle"])
+            mounts = parse_head_definition_mounts(hd_env, spec.get("head_def_name"))
+
+        if spec.get("eye_mesh_bundle") and (mounts.get("eye") or not spec.get("head_def_bundle")):
+            _attach_emote_mesh_bundle(
+                builder,
+                resolver,
+                kind="eye",
+                mesh_bundle_name=spec["eye_mesh_bundle"],
+                tex_bundle_name=spec.get("eye_tex_bundle"),
+                mount_transform=mounts.get("eye"),
+            )
+        if spec.get("mouth_mesh_bundle") and mounts.get("mouth"):
+            _attach_emote_mesh_bundle(
+                builder,
+                resolver,
+                kind="mouth",
+                mesh_bundle_name=spec["mouth_mesh_bundle"],
+                tex_bundle_name=spec.get("mouth_tex_bundle"),
+                mount_transform=mounts.get("mouth"),
+            )
+
+    anim_meta = _collect_and_embed_animations(builder, resolver, spec, max_clips=max_clips)
+
+    gltf_json, bin_data = builder.finalize()
+    glb_bytes = pack_glb(gltf_json, bin_data)
+    glb_path = out_dir / "character.glb"
+    glb_path.write_bytes(glb_bytes)
 
     metadata = {
-        "mesh_name": "multipart_character",
-        "renderer_name": "multipart_character",
-        "vertex_count": total_vertices,
-        "submesh_count": sum(len(mesh["primitives"]) for mesh in meshes_json),
-        "triangle_count": total_triangles,
-        "skin_used": False,
-        "skin_requested": False,
-        "skin_forced_static": True,
-        "skeleton_source": None,
-        "part_count": len(parts),
-        "parts": parts_metadata,
+        "name": display_name,
+        "key": char_key,
+        "slug": slug,
+        "style": spec["style"],
+        "outfit": outfit,
+        "vertex_count": builder.total_vertices,
+        "triangle_count": builder.total_triangles,
+        "bone_count": len(builder.bone_name_to_node),
+        "texture_count": len(builder.texture_cache),
+        "part_count": len(builder.parts_metadata),
+        "emotes": sorted(builder.emote_nodes.keys()),
+        "animations": anim_meta,
+        "parts": builder.parts_metadata,
+        "exported_at": datetime.now(timezone.utc).isoformat(),
+        "glb": f"/extracted/characters/{slug}/character.glb",
     }
-    return gltf_json, bytes(buffer), metadata
+    write_json(out_dir / "metadata.json", metadata)
 
-
-def collect_animation_names(env, target_name: str) -> list[str]:
-    target_lower = target_name.lower()
-    names: list[str] = []
-    for obj in env.objects:
-        if obj.type.name != "AnimationClip":
-            continue
-        try:
-            data = obj.read()
-            name = object_name(data)
-        except Exception:
-            continue
-        if not name:
-            continue
-        if target_lower in name.lower() or len(names) < 10:
-            names.append(name)
-    return sorted(dict.fromkeys(names))
+    entry = {
+        "name": display_name,
+        "key": char_key,
+        "slug": slug,
+        "style": spec["style"],
+        "outfit": outfit,
+        "glb": f"/extracted/characters/{slug}/character.glb",
+        "metadata": f"/extracted/characters/{slug}/metadata.json",
+        "textureCount": len(builder.texture_cache),
+        "boneCount": len(builder.bone_name_to_node),
+        "animationCount": len(anim_meta),
+        "animationNames": [a["name"] for a in anim_meta],
+        "emotes": sorted(builder.emote_nodes.keys()),
+        "vertexCount": builder.total_vertices,
+        "triangleCount": builder.total_triangles,
+        "sizeKB": round(len(glb_bytes) / 1024.0, 1),
+    }
+    update_index(entry)
+    print(f"  => Wrote {glb_path} ({entry['sizeKB']} KB, {entry['triangleCount']} tris, {entry['textureCount']} textures, {entry['animationCount']} anims)")
+    return entry
 
 
 def update_index(entry: dict[str, Any]) -> None:
@@ -1407,127 +1534,54 @@ def update_index(entry: dict[str, Any]) -> None:
     write_json(index_path, payload)
 
 
-def resolve_bundle_path(bundle_hash: str) -> Path:
-    bundle_hash = bundle_hash.strip()
-    candidate = BUNDLES_ROOT / (bundle_hash if bundle_hash.lower().endswith(".bundle") else f"{bundle_hash}.bundle")
-    if not candidate.is_file():
-        raise SystemExit(f"Bundle not found: {candidate}")
-    return candidate
-
-
-def clear_previous_textures(textures_dir: Path) -> None:
-    if textures_dir.is_dir():
-        shutil.rmtree(textures_dir)
-
-
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Extract a Hello Kitty Island Adventure character mesh into GLB + PNG textures.")
-    parser.add_argument("--name", required=True, help="Character name to search for, e.g. cinnamoroll")
-    parser.add_argument("--bundle-hash", help="Optional specific bundle hash (with or without .bundle)")
-    parser.add_argument("--slug", help="Optional output slug. Defaults to a safe version of --name.")
-    parser.add_argument("--multi", action="store_true", help="Assemble a configured multi-part character GLB instead of exporting a single best-matching mesh.")
-    parser.add_argument("--no-skin", action="store_true", help="Export geometry without skin, joints, weights, or inverse bind matrices.")
-    parser.add_argument("--inventory", type=Path, default=REPORTS / "bundle_inventory.csv", help="Inventory CSV used to resolve external Mesh, Material, and Texture2D pointers.")
-    parser.add_argument(
-        "--skeleton-source",
-        choices=("local", "bind-pose"),
-        default="bind-pose",
-        help="How to write joint node transforms for skinned exports.",
-    )
+    parser = argparse.ArgumentParser(description="Extract rigged & animated Hello Kitty Island Adventure characters to GLB.")
+    parser.add_argument("--name", help="Character name to extract (e.g. cinnamoroll, hellokitty, kuromi, mymelody, pompompurin)")
+    parser.add_argument("--all", action="store_true", help="Extract all curated characters in the catalog.")
+    parser.add_argument("--list", action="store_true", help="List available characters in the catalog and exit.")
+    parser.add_argument("--slug", help="Optional output slug override.")
+    parser.add_argument("--outfit", choices=("default", "magical"), default="default", help="Outfit variant for characters with a Magical Girl prefab.")
+    parser.add_argument("--max-clips", type=int, default=16, help="Maximum number of animation clips to embed per character.")
+    parser.add_argument("--multi", action="store_true", help="(Compatibility flag — characters are always exported as full rigged multi-part GLBs.)")
     args = parser.parse_args()
+
+    if args.list:
+        print(f"Available characters ({len(CHARACTER_CATALOG)}):")
+        for key, spec in sorted(CHARACTER_CATALOG.items()):
+            has_magical = "prefab_bundle" in spec and "MagicalGirl" in spec.get("exclude_go_substrings", [])
+            tag = " [default + magical]" if has_magical else ""
+            print(f"  {key:16s}  {spec['display_name']:24s}  style={spec['style']}{tag}")
+        return 0
+
+    if not args.all and not args.name:
+        parser.error("Provide --name <character>, --all, or --list")
 
     if not BUNDLES_ROOT.is_dir():
         raise SystemExit(f"Bundles directory not found: {BUNDLES_ROOT}")
 
     UnityPy = load_unitypy()
-    resolver = DependencyResolver(UnityPy, args.inventory)
-    if args.bundle_hash:
-        bundle_path = resolve_bundle_path(args.bundle_hash)
-        candidates = [{"bundle": bundle_path, "matches": []}]
-    else:
-        candidates = find_matching_bundles(args.name, UnityPy)
-        if not candidates:
-            raise SystemExit(f"No bundle contained an object name matching '{args.name}'")
+    resolver = BundleResolver(UnityPy)
 
-    chosen = candidates[0]
-    bundle_path = chosen["bundle"]
-    env = load_env(bundle_path, UnityPy)
-    lookup = BundleAssetLookup(env, resolver)
-    target = None
-    parts = None
-    manifest = None
-    if args.multi:
-        parts, manifest = resolve_multi_part_targets(env, args.name, resolver)
-    else:
-        target = select_character_target(env, args.name, resolver)
-        if target is None:
-            raise SystemExit(f"No suitable renderer found in bundle {bundle_path.name}")
+    if args.all:
+        for key in CHARACTER_CATALOG:
+            try:
+                extract_catalog_character(key, resolver, max_clips=args.max_clips)
+            except Exception as exc:
+                print(f"  !! FAILED {key}: {exc}")
+        return 0
 
-    default_slug = f"{args.name}_full" if args.multi else args.name
-    slug = safe_name((args.slug or default_slug).lower())
-    out_dir = EXTRACTED / "characters" / slug
-    out_dir.mkdir(parents=True, exist_ok=True)
-    clear_previous_textures(out_dir / "textures")
+    key = resolve_catalog_key(args.name)
+    if key is None:
+        available = ", ".join(sorted(CHARACTER_CATALOG.keys()))
+        raise SystemExit(f"Unknown character '{args.name}'. Available: {available}")
 
-    if args.multi:
-        gltf_json, bin_data, metadata = build_multi_gltf(parts or [], out_dir, resolver, lookup)
-    else:
-        mesh = target["mesh"]
-        gltf_json, bin_data, metadata = build_gltf(
-            mesh,
-            target,
-            out_dir,
-            resolver,
-            lookup,
-            force_static=args.no_skin,
-            skeleton_source=args.skeleton_source,
-        )
-    glb_bytes = pack_glb(gltf_json, bin_data)
-    glb_path = out_dir / "character.glb"
-    glb_path.write_bytes(glb_bytes)
-    print(f"Wrote {glb_path}")
-
-    animation_names = collect_animation_names(env, args.name)
-    metadata_path = out_dir / "metadata.json"
-    metadata.update(
-        {
-            "bundle": bundle_path.name,
-            "bundle_matches": chosen.get("matches", []),
-            "animation_names": animation_names,
-            "exported_at": datetime.now(timezone.utc).isoformat(),
-            "glb": str(glb_path).replace("\\", "/"),
-        }
+    extract_catalog_character(
+        key,
+        resolver,
+        slug_override=args.slug,
+        outfit=args.outfit,
+        max_clips=args.max_clips,
     )
-    if args.multi:
-        metadata["assembly_bundle"] = f"{manifest['assembly_bundle_hash']}.bundle"
-        metadata["assembly_root_name"] = manifest["assembly_root_name"]
-    write_json(metadata_path, metadata)
-    print(f"Wrote {metadata_path}")
-
-    if args.multi:
-        display_name = f"{args.name} (multi-part)"
-    else:
-        display_name = target["renderer_name"]
-        if args.no_skin:
-            display_name = f"{display_name} (static control)"
-        elif args.skeleton_source == "bind-pose" and args.slug:
-            display_name = f"{display_name} (bind-pose skeleton)"
-
-    entry = {
-        "name": display_name,
-        "searchName": args.name,
-        "slug": slug,
-        "bundle": bundle_path.name,
-        "glb": f"/extracted/characters/{slug}/character.glb",
-        "metadata": f"/extracted/characters/{slug}/metadata.json",
-        "textureCount": len(list((out_dir / 'textures').glob('*.png'))),
-        "animationNames": animation_names,
-        "vertexCount": metadata["vertex_count"],
-        "triangleCount": metadata["triangle_count"],
-    }
-    update_index(entry)
-    print(f"Updated {EXTRACTED / 'characters' / 'index.json'}")
-    print("Extraction complete")
     return 0
 
 

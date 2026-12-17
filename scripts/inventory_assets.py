@@ -6,7 +6,7 @@ from collections import Counter
 
 from pathlib import Path
 
-from common import BUNDLES_ROOT, REPORTS, iter_bundles, load_unitypy, write_csv
+from common import BUNDLES_ROOT, REPORTS, iter_bundles, load_or_build_cab_index, load_unitypy, write_csv
 
 
 FIELDS = ["bundle_hash", "object_type", "object_name", "path_id"]
@@ -51,12 +51,17 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Scan HKIA Unity bundles and build an object inventory CSV.")
     parser.add_argument("--limit", type=int, default=0, help="Process at most this many bundles. 0 means all bundles.")
     parser.add_argument("--reports", type=Path, default=REPORTS, help="Output reports directory.")
-    parser.add_argument("--progress", type=int, default=50, help="Print progress every N bundles.")
+    parser.add_argument("--progress", type=int, default=200, help="Print progress every N bundles.")
     parser.add_argument("--verbose", action="store_true", help="Print every bundle as it loads.")
+    parser.add_argument("--cab-only", action="store_true", help="Only build reports/cab_index.json (fast ~10s header scan) and exit.")
     args = parser.parse_args()
 
     if not BUNDLES_ROOT.is_dir():
         raise SystemExit(f"Bundles directory not found: {BUNDLES_ROOT}")
+
+    load_or_build_cab_index(args.reports / "cab_index.json", rebuild=True)
+    if args.cab_only:
+        return 0
 
     UnityPy = load_unitypy()
     bundles = list(iter_bundles())

@@ -3,6 +3,7 @@
 
 # Generated reports
 /reports/*.csv
+/reports/cab_index.json
 /reports/summary.txt
 /reports/bundle_summary.txt
 /scripts/reports/
