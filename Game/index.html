@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <title>Cloudberry Cove — Cinnamoroll 3D</title>
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>☁️</text></svg>" />
+    <link rel="stylesheet" href="./styles.css" />
+    <script type="importmap">
+      {
+        "imports": {
+          "three": "../web_character_viewer/vendor/three.module.js"
+        }
+      }
+    </script>
+  </head>
+  <body>
+    <div id="gameViewport" class="game-viewport">
+      <canvas id="gameCanvas"></canvas>
+
+      <!-- Top HUD bar (inspired by Cloudberry Cove reference) -->
+      <header class="hud-top">
+        <div class="hud-left">
+          <div class="pill location-pill">
+            <span class="pill-icon" aria-hidden="true">🗺️</span>
+            <div class="location-text">
+              <strong class="location-name">Cloudberry Cove</strong>
+              <span id="clockText" class="location-time">☀️ 12:00 PM</span>
+            </div>
+          </div>
+
+          <div class="pill status-pill" id="outfitChip" title="Open Outfits (O)">
+            <span class="pill-mini-icon">🎀</span>
+            <span id="activeOutfitLabel">Default</span>
+          </div>
+        </div>
+
+        <div class="hud-right">
+          <div class="pill hint-pill" id="controlsHint">
+            <span>WASD / Click to walk</span>
+            <span class="dot">·</span>
+            <span>Shift run</span>
+            <span class="dot">·</span>
+            <span>Space fly</span>
+          </div>
+          <a class="pill icon-pill" href="/web_character_viewer/" title="Open 3D Asset Viewer">
+            <span>✨</span>
+            <span class="icon-pill-label">Viewer</span>
+          </a>
+        </div>
+      </header>
+
+      <!-- Cozy world interaction speech bubble -->
+      <div id="speechBubble" class="speech-bubble" hidden>
+        <span class="speech-heart">💌</span>
+        <span id="speechText">Welcome to Cloudberry Cove!</span>
+      </div>
+
+      <!-- Loading overlay -->
+      <div id="loadingOverlay" class="loading-overlay">
+        <div class="loading-card">
+          <div class="loading-spinner">☁️</div>
+          <strong>Loading Cloudberry Cove…</strong>
+          <span id="loadingSub">Waking up Cinnamoroll</span>
+        </div>
+      </div>
+
+      <!-- Bottom Cozy Action Bar (inspired by screenshot 1) -->
+      <nav class="hud-bottom" aria-label="Game controls">
+        <button id="btnWave" class="dock-btn" type="button" title="Wave (E)">
+          <span class="dock-circle">👋</span>
+          <span class="dock-label">Wave</span>
+        </button>
+
+        <button id="btnDance" class="dock-btn" type="button" title="Dance (F)">
+          <span class="dock-circle">🎵</span>
+          <span class="dock-label">Dance</span>
+        </button>
+
+        <button id="btnCamera" class="dock-btn" type="button" title="Switch Camera Angle (C)">
+          <span class="dock-circle">📷</span>
+          <span id="cameraLabel" class="dock-label">Cozy</span>
+        </button>
+
+        <button id="btnOutfits" class="dock-btn" type="button" title="Switch Outfit (O)">
+          <span class="dock-circle dock-circle-pink">👗</span>
+          <span class="dock-label">Outfits</span>
+        </button>
+
+        <button id="btnFly" class="dock-btn dock-btn-fly" type="button" title="Toggle Fly Mode (Space)">
+          <span class="dock-circle dock-circle-fly">🪽</span>
+          <span id="flyLabel" class="dock-label">Fly</span>
+        </button>
+      </nav>
+
+      <!-- Wardrobe Drawer (inspired by screenshot 2's cozy pastel outfit grid) -->
+      <aside id="wardrobeBackdrop" class="wardrobe-backdrop" hidden>
+        <section class="wardrobe-sheet" role="dialog" aria-modal="true" aria-label="Cinnamoroll Outfits">
+          <header class="wardrobe-header">
+            <div>
+              <h2>Cinnamoroll's Wardrobe</h2>
+              <p id="wardrobeSubtitle" class="wardrobe-sub">31 cozy outfits ready to wear</p>
+            </div>
+            <button id="btnCloseWardrobe" class="close-btn" type="button" aria-label="Close wardrobe">✕</button>
+          </header>
+
+          <div class="wardrobe-toolbar">
+            <input
+              id="outfitSearch"
+              class="wardrobe-search"
+              type="search"
+              placeholder="Search outfits (e.g. Fairy, Lion, Spooky, Royal, Cocoa)…"
+              autocomplete="off"
+            />
+            <div class="emote-row" aria-label="Expression">
+              <button class="emote-chip active" data-emote="EmoteA" type="button">😊 A</button>
+              <button class="emote-chip" data-emote="EmoteB" type="button">😄 B</button>
+              <button class="emote-chip" data-emote="EmoteC" type="button">✨ C</button>
+              <button class="emote-chip" data-emote="EmoteD" type="button">😮 D</button>
+              <button class="emote-chip" data-emote="EmoteE" type="button">😌 E</button>
+            </div>
+          </div>
+
+          <div id="wardrobeGrid" class="wardrobe-grid"></div>
+        </section>
+      </aside>
+    </div>
+
+    <script type="module" src="./main.js"></script>
+  </body>
+</html>

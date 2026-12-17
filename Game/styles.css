@@ -1,0 +1,514 @@
+:root {
+  --cream: #fffcf5;
+  --cream-soft: #fdf5e8;
+  --brown-ink: #5a4035;
+  --brown-muted: #8a6d60;
+  --border-warm: #e8d5bd;
+  --pink-accent: #e56a9d;
+  --pink-deep: #be3d74;
+  --pink-soft: #fde7f1;
+  --mint-soft: #e1f6ed;
+  --mint-ink: #2b7b5f;
+  --sky-soft: #e2f5ff;
+  --shadow-soft: 0 8px 24px rgba(84, 56, 46, 0.16);
+}
+
+* {
+  box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+html,
+body {
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: #bcebfa;
+  color: var(--brown-ink);
+  font-family: 'Nunito', 'Quicksand', 'Segoe UI Rounded', 'Trebuchet MS', system-ui, sans-serif;
+  user-select: none;
+}
+
+.game-viewport {
+  position: relative;
+  width: 100vw;
+  height: 100vh;
+  overflow: hidden;
+}
+
+#gameCanvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+  cursor: pointer;
+}
+
+/* --- Cozy Top HUD --- */
+.hud-top {
+  position: absolute;
+  top: 16px;
+  left: 16px;
+  right: 16px;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  pointer-events: none;
+  z-index: 10;
+}
+
+.hud-left,
+.hud-right {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.pill {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  background: rgba(255, 252, 245, 0.94);
+  border: 2.5px solid var(--border-warm);
+  border-radius: 999px;
+  padding: 7px 14px;
+  box-shadow: var(--shadow-soft), inset 0 -2px 0 rgba(226, 200, 170, 0.45);
+  color: var(--brown-ink);
+  text-decoration: none;
+  backdrop-filter: blur(8px);
+}
+
+.location-pill {
+  padding: 7px 16px 7px 11px;
+}
+
+.pill-icon {
+  font-size: 22px;
+  line-height: 1;
+}
+
+.location-text {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.15;
+}
+
+.location-name {
+  font-size: 15px;
+  font-weight: 800;
+  letter-spacing: -0.01em;
+}
+
+.location-time {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--brown-muted);
+}
+
+.status-pill {
+  cursor: pointer;
+  background: var(--pink-soft);
+  border-color: #f4bdd5;
+  color: var(--pink-deep);
+  font-weight: 800;
+  font-size: 13px;
+  transition: transform 0.15s ease, box-shadow 0.15s ease;
+}
+
+.status-pill:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 10px 24px rgba(190, 61, 116, 0.2);
+}
+
+.hint-pill {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--brown-muted);
+  padding: 8px 14px;
+}
+
+.hint-pill .dot {
+  opacity: 0.45;
+}
+
+.icon-pill {
+  font-size: 13px;
+  font-weight: 800;
+  transition: transform 0.15s ease;
+}
+
+.icon-pill:hover {
+  transform: translateY(-1px);
+  border-color: #f3b8d1;
+}
+
+/* --- Speech Bubble Toast --- */
+.speech-bubble {
+  position: absolute;
+  left: 50%;
+  bottom: 112px;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: min(90vw, 440px);
+  padding: 10px 18px;
+  background: rgba(255, 252, 245, 0.96);
+  border: 2.5px solid #f4bdd5;
+  border-radius: 24px;
+  box-shadow: var(--shadow-soft);
+  font-size: 14px;
+  font-weight: 800;
+  color: var(--brown-ink);
+  z-index: 12;
+  pointer-events: none;
+  animation: popIn 0.22s ease-out;
+}
+
+@keyframes popIn {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 10px) scale(0.95);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1);
+  }
+}
+
+/* --- Bottom Cozy Dock (matching screenshot 1) --- */
+.hud-bottom {
+  position: absolute;
+  left: 50%;
+  bottom: 18px;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: flex-end;
+  gap: 12px;
+  z-index: 12;
+  padding: 8px 14px;
+}
+
+.dock-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0;
+  border: none;
+  background: transparent;
+  padding: 0;
+  cursor: pointer;
+  color: var(--brown-ink);
+  transition: transform 0.14s ease;
+}
+
+.dock-btn:hover {
+  transform: translateY(-3px);
+}
+
+.dock-btn:active {
+  transform: translateY(0) scale(0.96);
+}
+
+.dock-circle {
+  width: 56px;
+  height: 56px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-size: 25px;
+  background: linear-gradient(180deg, #ffffff 0%, #f8f1e6 100%);
+  border: 3px solid #fffdf9;
+  box-shadow: 0 6px 18px rgba(84, 56, 46, 0.22), 0 0 0 2px var(--border-warm);
+}
+
+.dock-circle-pink {
+  background: linear-gradient(180deg, #fff4f9 0%, #fbd8e9 100%);
+  box-shadow: 0 6px 18px rgba(190, 61, 116, 0.22), 0 0 0 2px #f2b7d1;
+}
+
+.dock-circle-fly {
+  width: 64px;
+  height: 64px;
+  font-size: 29px;
+  background: linear-gradient(180deg, #ffd4ea 0%, #f485b6 100%);
+  border-color: #fff8fc;
+  box-shadow: 0 8px 22px rgba(204, 62, 126, 0.34), 0 0 0 2.5px #f7c7dc;
+}
+
+.dock-btn-fly.active .dock-circle-fly {
+  background: linear-gradient(180deg, #a7ecff 0%, #57b9f5 100%);
+  box-shadow: 0 8px 24px rgba(52, 148, 224, 0.42), 0 0 0 3px #d2f3ff;
+}
+
+.dock-label {
+  margin-top: -9px;
+  padding: 2px 10px;
+  border-radius: 999px;
+  background: var(--cream);
+  border: 2px solid var(--border-warm);
+  font-size: 11px;
+  font-weight: 800;
+  line-height: 1.3;
+  box-shadow: 0 3px 8px rgba(84, 56, 46, 0.14);
+}
+
+.dock-btn-fly.active .dock-label {
+  background: var(--sky-soft);
+  border-color: #8fd2f8;
+  color: #1c6da3;
+}
+
+/* --- Loading Overlay --- */
+.loading-overlay {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: rgba(188, 235, 250, 0.72);
+  backdrop-filter: blur(8px);
+  z-index: 30;
+}
+
+.loading-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 26px 34px;
+  background: var(--cream);
+  border: 3px solid var(--border-warm);
+  border-radius: 28px;
+  box-shadow: var(--shadow-soft);
+  text-align: center;
+}
+
+.loading-spinner {
+  font-size: 36px;
+  animation: floatBob 1.3s ease-in-out infinite;
+}
+
+.loading-card strong {
+  font-size: 18px;
+  font-weight: 800;
+}
+
+.loading-card span {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--brown-muted);
+}
+
+@keyframes floatBob {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-7px); }
+}
+
+/* --- Wardrobe Drawer (matching screenshot 2's cozy pastel outfit grid) --- */
+.wardrobe-backdrop {
+  position: absolute;
+  inset: 0;
+  background: rgba(65, 48, 56, 0.34);
+  backdrop-filter: blur(5px);
+  display: grid;
+  place-items: center;
+  padding: 18px;
+  z-index: 40;
+}
+
+.wardrobe-sheet {
+  width: min(620px, 100%);
+  max-height: min(82vh, 720px);
+  display: flex;
+  flex-direction: column;
+  background: var(--cream);
+  border: 3px solid var(--border-warm);
+  border-radius: 28px;
+  box-shadow: 0 24px 60px rgba(64, 38, 48, 0.28);
+  overflow: hidden;
+}
+
+.wardrobe-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 18px 20px 12px;
+  background: linear-gradient(180deg, #fff2f8 0%, #fffcf5 100%);
+  border-bottom: 2px solid #f4e4d7;
+}
+
+.wardrobe-header h2 {
+  margin: 0;
+  font-size: 19px;
+  font-weight: 900;
+  color: var(--brown-ink);
+}
+
+.wardrobe-sub {
+  margin: 2px 0 0;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--brown-muted);
+}
+
+.close-btn {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  border: 2px solid var(--border-warm);
+  background: #fff;
+  color: var(--brown-ink);
+  font-size: 16px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.close-btn:hover {
+  background: var(--pink-soft);
+  border-color: #f2b7d1;
+}
+
+.wardrobe-toolbar {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 18px;
+  background: var(--cream-soft);
+  border-bottom: 2px solid #f2e4d3;
+}
+
+.wardrobe-search {
+  width: 100%;
+  padding: 10px 14px;
+  border-radius: 16px;
+  border: 2px solid var(--border-warm);
+  background: #ffffff;
+  color: var(--brown-ink);
+  font: inherit;
+  font-size: 13.5px;
+  font-weight: 700;
+  outline: none;
+}
+
+.wardrobe-search:focus {
+  border-color: var(--pink-accent);
+}
+
+.emote-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.emote-chip {
+  border: 2px solid var(--border-warm);
+  background: #ffffff;
+  color: var(--brown-ink);
+  border-radius: 999px;
+  padding: 5px 11px;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.emote-chip.active {
+  background: var(--pink-soft);
+  border-color: var(--pink-accent);
+  color: var(--pink-deep);
+}
+
+.wardrobe-grid {
+  padding: 16px 18px 20px;
+  overflow-y: auto;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 11px;
+}
+
+.outfit-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 14px 10px 12px;
+  min-height: 104px;
+  border-radius: 20px;
+  border: 2.5px solid #eeddcc;
+  background: linear-gradient(180deg, #ffffff 0%, #fff8f1 100%);
+  color: var(--brown-ink);
+  text-align: center;
+  cursor: pointer;
+  transition: transform 0.12s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.outfit-card:hover {
+  transform: translateY(-2px);
+  border-color: #f0abc7;
+  box-shadow: 0 8px 18px rgba(190, 61, 116, 0.12);
+}
+
+.outfit-card.wearing {
+  background: linear-gradient(180deg, #fff5fa 0%, #fde6f1 100%);
+  border-color: var(--pink-accent);
+  box-shadow: 0 8px 20px rgba(229, 106, 157, 0.24);
+}
+
+.outfit-badge {
+  align-self: flex-end;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 800;
+  background: var(--mint-soft);
+  color: var(--mint-ink);
+}
+
+.outfit-card.wearing .outfit-badge {
+  background: var(--pink-accent);
+  color: #ffffff;
+}
+
+.outfit-emoji {
+  font-size: 24px;
+  line-height: 1;
+}
+
+.outfit-name {
+  font-size: 12.5px;
+  font-weight: 800;
+  line-height: 1.25;
+}
+
+@media (max-width: 720px) {
+  .hint-pill {
+    display: none;
+  }
+  .hud-bottom {
+    gap: 8px;
+    bottom: 12px;
+  }
+  .dock-circle {
+    width: 48px;
+    height: 48px;
+    font-size: 21px;
+  }
+  .dock-circle-fly {
+    width: 56px;
+    height: 56px;
+    font-size: 25px;
+  }
+  .wardrobe-grid {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}
