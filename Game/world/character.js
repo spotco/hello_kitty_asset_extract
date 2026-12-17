@@ -1,6 +1,5 @@
-import * as THREE from '../web_character_viewer/vendor/three.module.js';
-import { GLTFLoader } from '../web_character_viewer/vendor/GLTFLoader.js';
-import { getGroundHeight, isOnPier, ISLAND_RADIUS } from './world.js';
+import * as THREE from '../../web_character_viewer/vendor/three.module.js';
+import { GLTFLoader } from '../../web_character_viewer/vendor/GLTFLoader.js';
 
 const EMOTE_REGEX = /_Emote([A-Za-z0-9]+)$/;
 
@@ -45,9 +44,6 @@ function shortestAngleDelta(from, to) {
   return diff;
 }
 
-/**
- * Tiny soft dust puffs behind footsteps & pastel sparkles while flying / swapping outfits.
- */
 class ParticleSystem {
   constructor(scene) {
     this.scene = scene;
@@ -127,25 +123,19 @@ class ParticleSystem {
   }
 }
 
-/**
- * Playable Cinnamoroll controller with Animal Crossing movement, Fly toggle, live outfits, and emotes.
- */
 export class CinnamorollController {
   constructor(scene, shadowTex) {
     this.scene = scene;
     this.loader = new GLTFLoader();
     this.particles = new ParticleSystem(scene);
 
-    // Root container positioned on the island
     this.root = new THREE.Group();
     this.root.position.set(0, 0, 0.35);
     this.scene.add(this.root);
 
-    // Visual holder inside root (for hover offset & gentle tilt when turning)
     this.visualHolder = new THREE.Group();
     this.root.add(this.visualHolder);
 
-    // Soft blob shadow pinned directly to ground beneath Cinnamoroll
     this.shadowBlob = new THREE.Mesh(
       new THREE.PlaneGeometry(1.42, 1.42),
       new THREE.MeshBasicMaterial({ map: shadowTex, transparent: true, depthWrite: false }),
@@ -162,19 +152,26 @@ export class CinnamorollController {
     this.currentEmote = 'EmoteA';
     this.isLoadingOutfit = false;
 
-    // Movement & locomotion state
-    this.yaw = 0; // 0 = facing +Z (toward camera, matching screenshot 1!)
+    this.yaw = 0;
     this.speed = 0;
-    this.walkSpeed = 3.2;
-    this.jogSpeed = 5.3;
-    this.flySpeed = 6.2;
+    this.walkSpeed = 3.35;
+    this.jogSpeed = 5.45;
+    this.flySpeed = 6.4;
     this.isFlying = false;
     this.hoverHeight = 0;
     this.stepTimer = 0;
 
-    // One-shot emote action lock (e.g., Wave / Dance / Celebrate)
     this.actionAnim = null;
     this.actionTimeLeft = 0;
+  }
+
+  setPosition(x, y, z, yaw = null) {
+    this.root.position.set(x, y, z);
+    if (yaw !== null) {
+      this.yaw = yaw;
+      this.visualHolder.rotation.y = yaw;
+    }
+    this.speed = 0;
   }
 
   async loadOutfit(glbUrl, outfitId = 'default', { burst = false } = {}) {
@@ -203,8 +200,7 @@ export class CinnamorollController {
       this.mixer = new THREE.AnimationMixer(model);
       this.actions.clear();
       (gltf.animations || []).forEach((clip) => {
-        const action = this.mixer.clipAction(clip);
-        this.actions.set(clip.name, action);
+        this.actions.set(clip.name, this.mixer.clipAction(clip));
       });
 
       this.activeActionName = null;
@@ -225,13 +221,12 @@ export class CinnamorollController {
 
   setEmote(emoteName) {
     this.currentEmote = emoteName;
-    if (this.model) {
-      applyEmoteToRoot(this.model, emoteName);
-    }
+    if (this.model) applyEmoteToRoot(this.model, emoteName);
   }
 
-  toggleFly(forceState = null) {
-    this.isFlying = forceState !== null ? Boolean(forceState) : !this.isFlying;
+  toggleFly(forceState = null, { allowFly = true } = {}) {
+    const next = forceState !== null ? Boolean(forceState) : !this.isFlying;
+    this.isFlying = allowFly ? next : false;
     this.actionAnim = null;
     this.actionTimeLeft = 0;
     if (this.isFlying) {
@@ -245,16 +240,13 @@ export class CinnamorollController {
     this.actionAnim = clipName;
     this.actionTimeLeft = durationSec;
     this.playStateClip(clipName, 0.16);
-    if (tempEmote && this.model) {
-      applyEmoteToRoot(this.model, tempEmote);
-    }
+    if (tempEmote && this.model) applyEmoteToRoot(this.model, tempEmote);
     return true;
   }
 
   playStateClip(preferredName, fadeSec = 0.18, timeScale = 1.0) {
     if (!this.mixer || this.actions.size === 0) return;
 
-    // Fallback chain if a clip name isn't present
     let targetName = preferredName;
     if (!this.actions.has(targetName)) {
       const fallbacks = {
@@ -275,7 +267,6 @@ export class CinnamorollController {
 
     const nextAction = this.actions.get(targetName);
     if (!nextAction) return;
-
     if (this.activeActionName === targetName) {
       nextAction.timeScale = timeScale;
       return;
@@ -289,72 +280,50 @@ export class CinnamorollController {
 
     if (this.activeActionName && this.actions.has(this.activeActionName)) {
       const prev = this.actions.get(this.activeActionName);
-      if (fadeSec > 0) {
-        prev.crossFadeTo(nextAction, fadeSec, false);
-      } else {
-        prev.stop();
-      }
+      if (fadeSec > 0) prev.crossFadeTo(nextAction, fadeSec, false);
+      else prev.stop();
     }
     this.activeActionName = targetName;
   }
 
-  update(dt, elapsed, inputVec, isSprinting, colliders) {
+  update(dt, elapsed, inputVec, isSprinting, areaEnv) {
     const moveMag = Math.min(1, Math.hypot(inputVec.x, inputVec.z));
     const isMoving = moveMag > 0.04;
 
     if (isMoving) {
-      // Cancel emote pose smoothly when the player starts walking
       if (this.actionAnim) {
         this.actionAnim = null;
         this.actionTimeLeft = 0;
         if (this.model) applyEmoteToRoot(this.model, this.currentEmote);
       }
 
-      const maxSpd = this.isFlying ? this.flySpeed : (isSprinting ? this.jogSpeed : this.walkSpeed);
+      const maxSpd = this.isFlying ? this.flySpeed : isSprinting ? this.jogSpeed : this.walkSpeed;
       const targetSpeed = maxSpd * moveMag;
       this.speed += (targetSpeed - this.speed) * Math.min(1, dt * 12);
 
-      // Move horizontally
       const nx = inputVec.x / Math.max(moveMag, 1e-4);
       const nz = inputVec.z / Math.max(moveMag, 1e-4);
       let nextX = this.root.position.x + nx * this.speed * dt;
       let nextZ = this.root.position.z + nz * this.speed * dt;
 
-      // Keep inside walkable island / wooden pier boundary (flying gets a little extra ocean freedom!)
-      const maxIslandDist = this.isFlying ? ISLAND_RADIUS + 2.2 : ISLAND_RADIUS - 3.6;
-      const dist = Math.hypot(nextX, nextZ);
-      if (!isOnPier(nextX, nextZ) && dist > maxIslandDist) {
-        // Allow smooth entry onto the southern pier if aligned with it
-        if (!this.isFlying && Math.abs(nextX) < 1.25 && nextZ > 11.5 && nextZ <= 19.2) {
-          // On the pier!
-        } else {
-          const clampScale = maxIslandDist / dist;
-          nextX *= clampScale;
-          nextZ *= clampScale;
-        }
+      // Area-defined walkable clamp (island + pier, rectangular interior room, crescent beach)
+      if (areaEnv && typeof areaEnv.clampPosition === 'function') {
+        const clamped = areaEnv.clampPosition(nextX, nextZ, this.isFlying);
+        nextX = clamped.x;
+        nextZ = clamped.z;
       }
 
-      // Gentle circular collision pushout against cottage, trees, fence, mailbox
-      if (!this.isFlying) {
-        const playerRadius = 0.56;
-        for (const c of colliders) {
-          const dx = nextX - c.x;
-          const dz = nextZ - c.z;
-          const d = Math.hypot(dx, dz);
-          const minD = c.r + playerRadius;
-          if (d < minD && d > 1e-5) {
-            const push = (minD - d) / d;
-            nextX += dx * push;
-            nextZ += dz * push;
-          }
-        }
-      } else {
-        // Even while flying, don't clip through the cottage roof
-        const dx = nextX - 0;
-        const dz = nextZ + 5.8;
+      // Circular colliders
+      const colliders = areaEnv?.colliders || [];
+      const playerRadius = 0.54;
+      for (const c of colliders) {
+        if (this.isFlying && !c.blocksFlight) continue;
+        const dx = nextX - c.x;
+        const dz = nextZ - c.z;
         const d = Math.hypot(dx, dz);
-        if (d < 3.45 && d > 1e-5) {
-          const push = (3.45 - d) / d;
+        const minD = c.r + playerRadius;
+        if (d < minD && d > 1e-5) {
+          const push = (minD - d) / d;
           nextX += dx * push;
           nextZ += dz * push;
         }
@@ -363,12 +332,10 @@ export class CinnamorollController {
       this.root.position.x = nextX;
       this.root.position.z = nextZ;
 
-      // Smooth yaw turn toward movement direction
       const targetYaw = Math.atan2(nx, nz);
       const deltaYaw = shortestAngleDelta(this.yaw, targetYaw);
       this.yaw += deltaYaw * Math.min(1, dt * 12);
 
-      // Cute slight bank when turning while flying
       const targetBank = this.isFlying ? THREE.MathUtils.clamp(-deltaYaw * 0.28, -0.25, 0.25) : 0;
       this.visualHolder.rotation.z += (targetBank - this.visualHolder.rotation.z) * Math.min(1, dt * 8);
     } else {
@@ -376,8 +343,7 @@ export class CinnamorollController {
       this.visualHolder.rotation.z += (0 - this.visualHolder.rotation.z) * Math.min(1, dt * 8);
     }
 
-    // Apply yaw and ground height + flying hover bob
-    const groundY = getGroundHeight(this.root.position.x, this.root.position.z);
+    const groundY = areaEnv && areaEnv.getGroundHeight ? areaEnv.getGroundHeight(this.root.position.x, this.root.position.z) : 0;
     const targetHover = this.isFlying ? 0.68 + Math.sin(elapsed * 3.2) * 0.12 : 0.0;
     this.hoverHeight += (targetHover - this.hoverHeight) * Math.min(1, dt * 7);
 
@@ -385,11 +351,9 @@ export class CinnamorollController {
     this.visualHolder.position.y = this.hoverHeight;
     this.visualHolder.rotation.y = this.yaw;
 
-    // Shadow blob shrinks slightly & softens when hovering higher
     const shadowScale = Math.max(0.55, 1.0 - this.hoverHeight * 0.35);
     this.shadowBlob.scale.setScalar(shadowScale);
 
-    // Animation selection
     if (this.actionAnim) {
       this.actionTimeLeft -= dt;
       if (this.actionTimeLeft <= 0) {
@@ -400,13 +364,9 @@ export class CinnamorollController {
 
     if (!this.actionAnim) {
       if (this.isFlying) {
-        if (this.speed > 4.6) {
-          this.playStateClip('Cinnamoroll_FastFly', 0.18, 1.15);
-        } else if (this.speed > 0.45) {
-          this.playStateClip('Cinnamoroll_FlySlow', 0.2, 1.2);
-        } else {
-          this.playStateClip('Cinnamoroll_FloatIdle', 0.22, 1.0);
-        }
+        if (this.speed > 4.6) this.playStateClip('Cinnamoroll_FastFly', 0.18, 1.15);
+        else if (this.speed > 0.45) this.playStateClip('Cinnamoroll_FlySlow', 0.2, 1.2);
+        else this.playStateClip('Cinnamoroll_FloatIdle', 0.22, 1.0);
       } else if (this.speed > 3.9) {
         this.playStateClip('Jog', 0.14, 1.08);
       } else if (this.speed > 0.35) {
@@ -416,7 +376,6 @@ export class CinnamorollController {
       }
     }
 
-    // Footstep puffs (ground) or pastel sparkles (flying)
     if (this.speed > 0.6) {
       this.stepTimer += dt * (this.isFlying ? 6.5 : this.speed * 1.45);
       if (this.stepTimer >= 1.0) {
@@ -444,30 +403,28 @@ export class CinnamorollController {
       }
     }
 
-    if (this.mixer) {
-      this.mixer.update(dt);
-    }
+    if (this.mixer) this.mixer.update(dt);
     this.particles.update(dt);
   }
 }
 
 /**
- * Friendly Sanrio neighbor NPC (Pekkle by the eastern cottage path — echoing the cute yellow duck in screenshot 1!).
+ * Data-driven NpcActor with floating pastel quest beacon (! available / ? ready)
+ * and proximity greeting behavior.
  */
-export class FriendNpc {
-  constructor(scene, shadowTex, { glbUrl, x, z, baseYaw = -0.55, scale = 1.32, name = 'Pekkle' }) {
-    this.scene = scene;
-    this.name = name;
-    this.baseYaw = baseYaw;
-    this.yaw = baseYaw;
-    this.isWaving = false;
+export class NpcActor {
+  constructor(parentGroup, shadowTex, def, groundY = 0) {
+    this.def = def;
+    this.baseYaw = def.baseYaw || 0;
+    this.yaw = this.baseYaw;
+    this.isGreeting = false;
     this.mixer = null;
     this.actions = new Map();
     this.activeClip = null;
 
     this.root = new THREE.Group();
-    this.root.position.set(x, getGroundHeight(x, z), z);
-    scene.add(this.root);
+    this.root.position.set(def.position[0], groundY, def.position[1]);
+    parentGroup.add(this.root);
 
     const shadow = new THREE.Mesh(
       new THREE.PlaneGeometry(1.25, 1.25),
@@ -477,12 +434,27 @@ export class FriendNpc {
     shadow.position.y = 0.03;
     this.root.add(shadow);
 
+    // Floating quest indicator beacon above NPC head
+    this.beacon = new THREE.Mesh(
+      new THREE.OctahedronGeometry(0.18, 0),
+      new THREE.MeshStandardMaterial({
+        color: 0xffe066,
+        emissive: 0xffc633,
+        emissiveIntensity: 0.55,
+        roughness: 0.3,
+      }),
+    );
+    this.beacon.position.y = 1.95;
+    this.beacon.scale.set(0.85, 1.25, 0.85);
+    this.beacon.visible = false;
+    this.root.add(this.beacon);
+
     const loader = new GLTFLoader();
     loader.load(
-      glbUrl,
+      def.glbUrl,
       (gltf) => {
         const model = gltf.scene;
-        model.scale.setScalar(scale);
+        model.scale.setScalar(def.scale || 1.25);
         prepareCharacterModel(model);
         applyEmoteToRoot(model, 'EmoteA');
         this.model = model;
@@ -495,17 +467,29 @@ export class FriendNpc {
         this.playClip('Idle', 0);
       },
       undefined,
-      () => {
-        // Optional NPC — fail silently if not extracted
-      },
+      () => {},
     );
+  }
+
+  setQuestIndicator(mode) {
+    // mode: 'ready' (pink sparkle), 'available' (sunny gold), or null
+    if (!mode) {
+      this.beacon.visible = false;
+      return;
+    }
+    this.beacon.visible = true;
+    const color = mode === 'ready' ? 0xff7db4 : 0xffe066;
+    this.beacon.material.color.setHex(color);
+    this.beacon.material.emissive.setHex(color);
   }
 
   playClip(name, fade = 0.25) {
     if (!this.mixer) return;
     let chosen = name;
     if (!this.actions.has(chosen)) {
-      chosen = Array.from(this.actions.keys()).find((k) => k.toLowerCase().includes(name.toLowerCase())) || Array.from(this.actions.keys())[0];
+      chosen =
+        Array.from(this.actions.keys()).find((k) => k.toLowerCase().includes(name.toLowerCase())) ||
+        Array.from(this.actions.keys())[0];
     }
     if (!chosen || chosen === this.activeClip) return;
     const next = this.actions.get(chosen);
@@ -516,24 +500,29 @@ export class FriendNpc {
     this.activeClip = chosen;
   }
 
-  update(dt, playerPos) {
+  update(dt, elapsed, playerPos) {
+    if (this.beacon.visible) {
+      this.beacon.position.y = 1.98 + Math.sin(elapsed * 3.8) * 0.1;
+      this.beacon.rotation.y = elapsed * 2.2;
+    }
     if (!this.model) return;
+
     const dx = playerPos.x - this.root.position.x;
     const dz = playerPos.z - this.root.position.z;
     const dist = Math.hypot(dx, dz);
 
-    if (dist < 3.1) {
+    if (dist < 3.2) {
       const targetYaw = Math.atan2(dx, dz);
       this.yaw += shortestAngleDelta(this.yaw, targetYaw) * Math.min(1, dt * 6);
-      if (!this.isWaving) {
-        this.isWaving = true;
+      if (!this.isGreeting) {
+        this.isGreeting = true;
         this.playClip('Wave', 0.25);
         applyEmoteToRoot(this.model, 'EmoteB');
       }
     } else {
       this.yaw += shortestAngleDelta(this.yaw, this.baseYaw) * Math.min(1, dt * 3);
-      if (this.isWaving) {
-        this.isWaving = false;
+      if (this.isGreeting) {
+        this.isGreeting = false;
         this.playClip('Idle', 0.3);
         applyEmoteToRoot(this.model, 'EmoteA');
       }

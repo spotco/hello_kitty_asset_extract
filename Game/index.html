@@ -3,8 +3,11 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-    <title>Cloudberry Cove — Cinnamoroll 3D</title>
-    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>☁️</text></svg>" />
+    <title>Cloudberry Cove — Cozy Island 3D</title>
+    <link
+      rel="icon"
+      href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>☁️</text></svg>"
+    />
     <link rel="stylesheet" href="./styles.css" />
     <script type="importmap">
       {
@@ -18,31 +21,35 @@
     <div id="gameViewport" class="game-viewport">
       <canvas id="gameCanvas"></canvas>
 
-      <!-- Top HUD bar (inspired by Cloudberry Cove reference) -->
+      <!-- Smooth Area Transition Fade -->
+      <div id="fadeOverlay" class="fade-overlay"></div>
+
+      <!-- Top Storybook HUD -->
       <header class="hud-top">
         <div class="hud-left">
-          <div class="pill location-pill">
-            <span class="pill-icon" aria-hidden="true">🗺️</span>
+          <button id="locationPill" class="pill location-pill" type="button" title="Open Island Map (M)">
+            <span id="locationIcon" class="pill-icon" aria-hidden="true">🏡</span>
             <div class="location-text">
-              <strong class="location-name">Cloudberry Cove</strong>
-              <span id="clockText" class="location-time">☀️ 12:00 PM</span>
+              <strong id="locationName" class="location-name">Cloudberry Cove</strong>
+              <span id="clockText" class="location-time">☀️ Day 1 · 1:25 PM</span>
             </div>
+          </button>
+
+          <div class="pill pearl-pill" title="Island Pearls (earned from foraging, quests, gifts, & activities)">
+            <span>⭐</span>
+            <strong id="pearlsCount">25</strong>
           </div>
 
-          <div class="pill status-pill" id="outfitChip" title="Open Outfits (O)">
-            <span class="pill-mini-icon">🎀</span>
-            <span id="activeOutfitLabel">Default</span>
-          </div>
+          <button id="outfitChip" class="pill status-pill" type="button" title="Open Wardrobe (O)">
+            <span>🎀</span>
+            <span id="activeOutfitLabel">Little Sailor</span>
+          </button>
         </div>
 
         <div class="hud-right">
-          <div class="pill hint-pill" id="controlsHint">
-            <span>WASD / Click to walk</span>
-            <span class="dot">·</span>
-            <span>Shift run</span>
-            <span class="dot">·</span>
-            <span>Space fly</span>
-          </div>
+          <button id="btnTimeCycle" class="pill round-pill" type="button" title="Shift Time of Day">🕰️</button>
+          <button id="btnMute" class="pill round-pill" type="button" title="Toggle Sound">🔊</button>
+          <button id="btnSettings" class="pill round-pill" type="button" title="Settings & Save">⚙️</button>
           <a class="pill icon-pill" href="/web_character_viewer/" title="Open 3D Asset Viewer">
             <span>✨</span>
             <span class="icon-pill-label">Viewer</span>
@@ -50,13 +57,50 @@
         </div>
       </header>
 
-      <!-- Cozy world interaction speech bubble -->
+      <!-- Active Activity HUD (only visible during minigames like Cloud Star Catch) -->
+      <div id="activityHud" class="activity-hud" hidden>
+        <strong id="activityTitle">Cloud Star Catch</strong>
+        <span id="activityScore" class="activity-pill">⭐ 0</span>
+        <span id="activityTimer" class="activity-pill">28s</span>
+        <button id="btnActivityCancel" class="activity-stop" type="button" title="Stop activity">✕</button>
+      </div>
+
+      <!-- Context Interaction Prompt Pill (Keyboard [E] or Tap!) -->
+      <button id="interactPrompt" class="interact-prompt" type="button" hidden>
+        <span class="key-cap">E</span>
+        <span id="interactIcon">💬</span>
+        <span id="interactLabel">Talk to Pekkle</span>
+      </button>
+
+      <!-- Decoration Placement Control Bar -->
+      <div id="placementBar" class="placement-bar" hidden>
+        <span id="placementLabel" class="placement-title">Placing Decoration</span>
+        <div class="placement-actions">
+          <button id="btnPlaceRotate" class="place-btn" type="button">↻ Rotate (R)</button>
+          <button id="btnPlaceConfirm" class="place-btn primary" type="button">✓ Place (E)</button>
+          <button id="btnPlaceCancel" class="place-btn" type="button">✕ Cancel</button>
+        </div>
+      </div>
+
+      <!-- Cozy Toast Notification -->
       <div id="speechBubble" class="speech-bubble" hidden>
-        <span class="speech-heart">💌</span>
         <span id="speechText">Welcome to Cloudberry Cove!</span>
       </div>
 
-      <!-- Loading overlay -->
+      <!-- Branching NPC Dialogue Box -->
+      <section id="dialogueBox" class="dialogue-box" role="dialog" aria-label="NPC Conversation" hidden>
+        <header class="dialogue-head">
+          <div>
+            <strong id="dialogueSpeaker">Pekkle</strong>
+            <span id="dialogueRole" class="dialogue-role">Cloudberry Cove Neighbor</span>
+          </div>
+          <span id="dialogueHearts" class="dialogue-hearts">Lv.1 ♥♡♡♡♡</span>
+        </header>
+        <p id="dialogueText" class="dialogue-text"></p>
+        <div id="dialogueChoices" class="dialogue-choices"></div>
+      </section>
+
+      <!-- Loading Overlay -->
       <div id="loadingOverlay" class="loading-overlay">
         <div class="loading-card">
           <div class="loading-spinner">☁️</div>
@@ -65,24 +109,24 @@
         </div>
       </div>
 
-      <!-- Bottom Cozy Action Bar (inspired by screenshot 1) -->
+      <!-- Bottom Cozy Action Dock -->
       <nav class="hud-bottom" aria-label="Game controls">
-        <button id="btnWave" class="dock-btn" type="button" title="Wave (E)">
-          <span class="dock-circle">👋</span>
-          <span class="dock-label">Wave</span>
+        <button id="btnMap" class="dock-btn" type="button" title="Island Map & Activities (M)">
+          <span class="dock-circle">🗺️</span>
+          <span class="dock-label">Explore</span>
         </button>
 
-        <button id="btnDance" class="dock-btn" type="button" title="Dance (F)">
-          <span class="dock-circle">🎵</span>
-          <span class="dock-label">Dance</span>
+        <button id="btnQuests" class="dock-btn" type="button" title="Quests & Friends (Q)">
+          <span class="dock-circle">📓<span id="questBadge" class="dock-badge" hidden>1</span></span>
+          <span class="dock-label">Quests</span>
         </button>
 
-        <button id="btnCamera" class="dock-btn" type="button" title="Switch Camera Angle (C)">
-          <span class="dock-circle">📷</span>
-          <span id="cameraLabel" class="dock-label">Cozy</span>
+        <button id="btnBag" class="dock-btn" type="button" title="Bag & Decorations (B)">
+          <span class="dock-circle">🎒</span>
+          <span class="dock-label">Bag</span>
         </button>
 
-        <button id="btnOutfits" class="dock-btn" type="button" title="Switch Outfit (O)">
+        <button id="btnOutfits" class="dock-btn" type="button" title="Wardrobe & Outfits (O)">
           <span class="dock-circle dock-circle-pink">👗</span>
           <span class="dock-label">Outfits</span>
         </button>
@@ -93,35 +137,17 @@
         </button>
       </nav>
 
-      <!-- Wardrobe Drawer (inspired by screenshot 2's cozy pastel outfit grid) -->
-      <aside id="wardrobeBackdrop" class="wardrobe-backdrop" hidden>
-        <section class="wardrobe-sheet" role="dialog" aria-modal="true" aria-label="Cinnamoroll Outfits">
-          <header class="wardrobe-header">
+      <!-- Shared Modal Drawer (Quests, Bag, Outfits, Map, Settings) -->
+      <aside id="modalBackdrop" class="modal-backdrop" hidden>
+        <section class="modal-sheet" role="dialog" aria-modal="true">
+          <header class="modal-header">
             <div>
-              <h2>Cinnamoroll's Wardrobe</h2>
-              <p id="wardrobeSubtitle" class="wardrobe-sub">31 cozy outfits ready to wear</p>
+              <h2 id="modalTitle">Menu</h2>
+              <p id="modalSubtitle" class="modal-sub"></p>
             </div>
-            <button id="btnCloseWardrobe" class="close-btn" type="button" aria-label="Close wardrobe">✕</button>
+            <button id="btnCloseModal" class="close-btn" type="button" aria-label="Close">✕</button>
           </header>
-
-          <div class="wardrobe-toolbar">
-            <input
-              id="outfitSearch"
-              class="wardrobe-search"
-              type="search"
-              placeholder="Search outfits (e.g. Fairy, Lion, Spooky, Royal, Cocoa)…"
-              autocomplete="off"
-            />
-            <div class="emote-row" aria-label="Expression">
-              <button class="emote-chip active" data-emote="EmoteA" type="button">😊 A</button>
-              <button class="emote-chip" data-emote="EmoteB" type="button">😄 B</button>
-              <button class="emote-chip" data-emote="EmoteC" type="button">✨ C</button>
-              <button class="emote-chip" data-emote="EmoteD" type="button">😮 D</button>
-              <button class="emote-chip" data-emote="EmoteE" type="button">😌 E</button>
-            </div>
-          </div>
-
-          <div id="wardrobeGrid" class="wardrobe-grid"></div>
+          <div id="modalBody" class="modal-body"></div>
         </section>
       </aside>
     </div>
