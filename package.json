@@ -1,0 +1,14 @@
+{
+  "name": "cozy-island-tools",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test tests/*.test.mjs",
+    "test:validate": "node tools/validate_content.mjs",
+    "test:browser": "node tests/browser_smoke.mjs",
+    "screenshots": "node tools/capture_screenshots.mjs"
+  },
+  "devDependencies": {
+    "playwright-core": "^1.66.0"
+  }
+}

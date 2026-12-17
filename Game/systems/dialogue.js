@@ -32,9 +32,18 @@ export class DialogueEngine {
     return this.getViewModel();
   }
 
+  _questsForNpc(npc) {
+    const ids = new Set(npc.questIds || []);
+    for (const q of this.registry.getAllQuests()) {
+      if (q.giverNpcId === npc.id) ids.add(q.id);
+    }
+    return Array.from(ids);
+  }
+
   _resolveEntryNode(npc) {
+    const npcQuestIds = this._questsForNpc(npc);
     // 1. Check if any quest given by this NPC is READY to turn in!
-    for (const qid of npc.questIds || []) {
+    for (const qid of npcQuestIds) {
       const q = this.registry.getQuest(qid);
       if (q && this.state.getQuestStatus(qid) === 'ready') {
         return {
@@ -54,7 +63,7 @@ export class DialogueEngine {
     }
 
     // 2. Check if any quest given by this NPC is AVAILABLE to start!
-    for (const qid of npc.questIds || []) {
+    for (const qid of npcQuestIds) {
       const q = this.registry.getQuest(qid);
       if (!q) continue;
       if (q.requiresQuest && this.state.getQuestStatus(q.requiresQuest) !== 'completed') continue;
@@ -81,7 +90,7 @@ export class DialogueEngine {
 
   _buildHubNode(npc) {
     const friend = this.state.getFriendship(npc.id);
-    const activeQuest = (npc.questIds || [])
+    const activeQuest = this._questsForNpc(npc)
       .map((qid) => this.registry.getQuest(qid))
       .find((q) => q && this.state.getQuestStatus(q.id) === 'active');
 

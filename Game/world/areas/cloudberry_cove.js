@@ -1,4 +1,5 @@
 import * as THREE from '../../../web_character_viewer/vendor/three.module.js';
+import { AREA_MANIFESTS } from '../../content/areas_manifest.js';
 import {
   addBlobShadow,
   buildCottage,
@@ -174,45 +175,7 @@ function createIslandGroundTexture() {
 }
 
 export const CLOUDBERRY_COVE_AREA = {
-  id: 'cloudberry_cove',
-  name: 'Cloudberry Cove',
-  icon: '🏡',
-  allowFly: true,
-  outdoorLighting: true,
-  spawns: {
-    default: [0, 0.35, 0],
-    from_cottage: [0, -1.75, 0],
-    from_beach: [0, 13.6, Math.PI],
-  },
-  forageSpawns: [
-    { id: 'cove_berry_1', itemId: 'cloudberry', x: -3.8, z: -1.1, pearlBonus: 2 },
-    { id: 'cove_berry_2', itemId: 'cloudberry', x: 5.5, z: -3.2, pearlBonus: 2 },
-    { id: 'cove_berry_3', itemId: 'cloudberry', x: -4.4, z: 7.4, pearlBonus: 2 },
-    { id: 'cove_berry_4', itemId: 'cloudberry', x: 5.6, z: 5.8, pearlBonus: 2 },
-    { id: 'cove_berry_5', itemId: 'cloudberry', x: -6.4, z: -5.4, pearlBonus: 2 },
-  ],
-  portals: [
-    {
-      id: 'portal_cottage',
-      x: 0,
-      z: -2.75,
-      radius: 1.5,
-      label: 'Enter Cinnamoroll’s Cottage',
-      icon: '🚪',
-      targetArea: 'cottage_interior',
-      targetSpawn: 'default',
-    },
-    {
-      id: 'portal_beach',
-      x: 0,
-      z: 18.4,
-      radius: 1.9,
-      label: 'Sail to Starlight Beach',
-      icon: '🏖️',
-      targetArea: 'starlight_beach',
-      targetSpawn: 'from_cove',
-    },
-  ],
+  ...AREA_MANIFESTS.cloudberry_cove,
   build({ shadowTex, notify }) {
     const root = new THREE.Group();
     const colliders = [];

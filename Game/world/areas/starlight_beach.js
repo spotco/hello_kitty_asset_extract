@@ -1,4 +1,5 @@
 import * as THREE from '../../../web_character_viewer/vendor/three.module.js';
+import { AREA_MANIFESTS } from '../../content/areas_manifest.js';
 import {
   addBlobShadow,
   buildFloatingPetals,
@@ -68,35 +69,7 @@ function createBeachTexture() {
 }
 
 export const STARLIGHT_BEACH_AREA = {
-  id: 'starlight_beach',
-  name: 'Starlight Beach',
-  icon: '🏖️',
-  allowFly: true,
-  outdoorLighting: true,
-  spawns: {
-    default: [0, 1.5, 0],
-    from_cove: [0, -10.8, 0],
-  },
-  forageSpawns: [
-    { id: 'beach_shell_1', itemId: 'seashell', x: -5.4, z: 3.2, pearlBonus: 3 },
-    { id: 'beach_shell_2', itemId: 'seashell', x: 5.8, z: 2.8, pearlBonus: 3 },
-    { id: 'beach_shell_3', itemId: 'seashell', x: 0.4, z: 7.4, pearlBonus: 3 },
-    { id: 'beach_starfish_1', itemId: 'starfish', x: -4.2, z: 6.5, pearlBonus: 3 },
-    { id: 'beach_starfish_2', itemId: 'starfish', x: 4.9, z: -4.6, pearlBonus: 3 },
-    { id: 'beach_sanddollar_1', itemId: 'sanddollar', x: -6.2, z: -2.4, pearlBonus: 4 },
-  ],
-  portals: [
-    {
-      id: 'portal_return_cove',
-      x: 0,
-      z: -16.8,
-      radius: 1.9,
-      label: 'Sail back to Cloudberry Cove',
-      icon: '🏡',
-      targetArea: 'cloudberry_cove',
-      targetSpawn: 'from_beach',
-    },
-  ],
+  ...AREA_MANIFESTS.starlight_beach,
   build({ shadowTex }) {
     const root = new THREE.Group();
     const colliders = [];

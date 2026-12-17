@@ -1,4 +1,5 @@
 import { getOutfitPearlPrice } from '../content/items.js';
+import { createCozyItemCard, renderFlexibleActivityHud } from '../ui/components.js';
 
 /**
  * Shared Cozy UI Controller — manages HUD pills, Context Interaction prompt,
@@ -7,7 +8,7 @@ import { getOutfitPearlPrice } from '../content/items.js';
  * Activity HUD, and Save/Settings popover.
  */
 export class GameUI {
-  constructor({ registry, gameState, clock, events, dialogue, sound, placement, callbacks }) {
+  constructor({ registry, gameState, clock, events, dialogue, sound, placement, features = null, callbacks }) {
     this.registry = registry;
     this.state = gameState;
     this.clock = clock;
@@ -15,6 +16,7 @@ export class GameUI {
     this.dialogue = dialogue;
     this.sound = sound;
     this.placement = placement;
+    this.features = features;
     this.callbacks = callbacks;
 
     this.cinnamorollOutfits = [];
@@ -46,8 +48,6 @@ export class GameUI {
 
       activityHud: document.getElementById('activityHud'),
       activityTitle: document.getElementById('activityTitle'),
-      activityScore: document.getElementById('activityScore'),
-      activityTimer: document.getElementById('activityTimer'),
       btnActivityCancel: document.getElementById('btnActivityCancel'),
 
       speechBubble: document.getElementById('speechBubble'),
@@ -207,14 +207,12 @@ export class GameUI {
     this.events.on('activity:started', ({ title, hud }) => {
       this.els.activityTitle.textContent = title;
       if (hud) {
-        this.els.activityScore.textContent = `⭐ ${hud.score}`;
-        this.els.activityTimer.textContent = `${hud.timeLeft}s`;
+        renderFlexibleActivityHud(this.els.activityHud, hud);
       }
       this.els.activityHud.hidden = false;
     });
     this.events.on('activity:hud', (hud) => {
-      this.els.activityScore.textContent = `⭐ ${hud.score}`;
-      this.els.activityTimer.textContent = `${hud.timeLeft}s`;
+      renderFlexibleActivityHud(this.els.activityHud, hud);
     });
     this.events.on('activity:finished', ({ message }) => {
       this.els.activityHud.hidden = true;
@@ -369,30 +367,24 @@ export class GameUI {
       const grid = document.createElement('div');
       grid.className = 'item-grid';
       entries.forEach(({ id, count, def }) => {
-        const card = document.createElement('div');
-        card.className = 'item-card';
-        card.innerHTML = `
-          <span class="item-count">x${count}</span>
-          <span class="item-icon">${def.icon || '✨'}</span>
-          <strong class="item-name">${def.name}</strong>
-          <span class="item-desc">${def.description || ''}</span>
-        `;
-        if (def.placeable) {
-          const btn = document.createElement('button');
-          btn.type = 'button';
-          btn.className = 'card-action-btn';
-          btn.textContent = '🏡 Place Here';
-          btn.addEventListener('click', () => {
-            this.closeModal();
-            this.callbacks.onStartPlace(id, def);
-          });
-          card.append(btn);
-        } else if (def.giftable) {
-          const tag = document.createElement('span');
-          tag.className = 'item-tag';
-          tag.textContent = '🎁 Giftable';
-          card.append(tag);
-        }
+        const card = createCozyItemCard({
+          icon: def.icon || '✨',
+          name: def.name,
+          count,
+          description: def.description || '',
+          action: def.placeable
+            ? {
+                label: 'Place Here',
+                icon: '🏡',
+                variant: 'mint',
+                onClick: () => {
+                  this.closeModal();
+                  this.callbacks.onStartPlace(id, def);
+                },
+              }
+            : null,
+          tag: !def.placeable && def.giftable ? '🎁 Giftable' : '',
+        });
         grid.append(card);
       });
       body.append(grid);
@@ -595,6 +587,36 @@ export class GameUI {
           this.notify('Save JSON printed to browser console.', 2.6);
         }
       });
+
+      if (this.callbacks.onImportSave) {
+        addRow('Import Save JSON', 'Safely validate and import a backup save without corrupting active data.', '📥 Import', () => {
+          const raw = window.prompt('Paste Cozy Island Save JSON:');
+          if (!raw) return;
+          const res = this.callbacks.onImportSave(raw);
+          if (res?.ok) {
+            this.closeModal();
+            this.notify('📥 Save imported safely! Reloading area…', 3.0);
+          } else {
+            this.notify(`⚠️ Import rejected: ${res?.error || 'Invalid save'}`, 4.0);
+          }
+        });
+      }
+
+      if (this.features) {
+        for (const pack of this.features.listPacks()) {
+          addRow(
+            `Content Pack: ${pack.name}`,
+            `${pack.description} (Progress stays safely saved when toggled off.)`,
+            pack.enabled ? 'On ✓' : 'Off',
+            () => {
+              this.features.setEnabled(pack.id, !pack.enabled);
+              this.state.touch({ immediate: true });
+              this._renderModal('settings');
+              this.notify(`Pack '${pack.name}' ${!pack.enabled ? 'enabled' : 'disabled'} — reload to apply.`, 3.2);
+            },
+          );
+        }
+      }
 
       addRow(
         'Reset Island Save',

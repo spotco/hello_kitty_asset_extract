@@ -69,6 +69,16 @@ UnityPy.config.FALLBACK_UNITY_VERSION = "6000.0.78f1"
 - Keep `extract_character_glb.py` self-contained: PNG textures are both saved to `extracted/characters/<slug>/textures/` and embedded as GLB `bufferView` images (`mimeType: "image/png"`).
 - In Three.js, transparent face-plate materials use `depthWrite = false`, `polygonOffset`, and `renderOrder = 2` to prevent z-fighting against head geometry; `SkinnedMesh.frustumCulled = false` prevents culling during wide animations.
 
+### 7. Environmental Asset Catalog & Cozy Island Creator Scaffolding (`Game/`, `scripts/asset_catalog.py`, `tools/`, `tests/`)
+- `scripts/asset_catalog.py` indexes **3,911 local HKIA environmental/prop bundles** (furniture, vegetation, structures, pickups, decor, scenery) into gitignored `reports/env_asset_catalog.json` (~1.0s full / ~0.3s incremental) with CLI `index`, `search`, `extract`, `stats` and a local visual gallery at `/web_character_viewer/catalog.html` (`GET /api/catalog`, `POST /api/extract_prop`).
+- `scripts/extract_prop_glb.py` extracts world-space prop GLBs with exact `dimensions` (`width`, `height`, `depth`) and bundled `animationClips` metadata; `tools/render_prop_thumbs.mjs` renders `256×256` WebGL preview thumbnails into gitignored `extracted/props/<slug>/thumb.png`.
+- **Opaque URP `_BaseColor.a == 0` fix**: `register_material()` in `scripts/extract_character_glb.py` now ignores `_BaseColor.a < 0.95` when `_Surface == 0.0` (opaque), fixing props like `l_decor_cinnamoroll_armchair` whose opaque shader stores alpha `0.0`.
+- **Game creator tooling & playtest suite** (see `Game/ARCHITECTURE.md` & `Game/ui/STYLE_GUIDE.md` for full playbook):
+  - `npm test` — 14 Node unit tests (core simulation, content validation, save migrations, corruption/future-version recovery, real-time daily rollover, dormant feature-pack continuity).
+  - `npm run test:validate` — CLI content registry & reachability validator (`tools/validate_content.mjs`).
+  - `npm run test:browser` — Automated Playwright gameplay smoke tests (`tests/browser_smoke.mjs`) across Desktop (`1280×800`), Mobile/Touch (`390×844`), Procedural Fallback (`?fallback=1`), Ordinary-Play Debug Gating, Feature-Pack Toggle, and Asset Catalog.
+  - `npm run screenshots` — Standardized screenshot capture (`tools/capture_screenshots.mjs`) into gitignored `reports/screenshots/` supporting `--mode local|fallback` and `--compare <baselineDir>`.
+
 ---
 
 ## Repo Layout
@@ -77,17 +87,33 @@ UnityPy.config.FALLBACK_UNITY_VERSION = "6000.0.78f1"
 E:\dev\hello_kitty_asset_extract\
 ├── AGENTS.md                  # Agent notes (this file)
 ├── README.md                  # Usage guide
+├── package.json               # Dev/test scripts (playwright-core devDependency only; Game/ is zero-build)
 ├── requirements.txt           # UnityPy, Pillow, lz4
-├── server.py                  # Dev HTTP server (port 5173): /api/characters, /api/extract
+├── server.py                  # Dev HTTP server (PORT env, default 5173): /api/characters, /api/props, /api/catalog
+├── Game\                      # Cozy Island 3D (ES modules, UI components, gated ?debug=1 tools, feature packs)
+│   ├── ARCHITECTURE.md        # Architecture & Future-Agent Playbook
+│   └── ui\STYLE_GUIDE.md      # Cozy UI tokens, touch targets & component guide
 ├── scripts\
 │   ├── common.py              # Unity 6 config, fast CAB indexer, BundleResolver
 │   ├── anim_decoder.py        # Unity StreamedClip/DenseClip/ConstantClip -> glTF decoder
 │   ├── character_catalog.py   # BodyStyle rigs, animation bundles, 19-character Sanrio catalog
 │   ├── outfit_resolver.py     # Official NPC outfit index (317 outfits), dye palettes, Head/Body mount parsers
 │   ├── extract_character_glb.py # Rigged + animated multi-part GLB exporter (with --outfit / --all-outfits)
+│   ├── extract_prop_glb.py    # World-space environmental/prop GLB exporter with dimensions & anim metadata
+│   ├── asset_catalog.py       # Searchable CLI catalog over 3,911 local HKIA environmental assets
 │   ├── inventory_assets.py    # Fast --cab-only indexer & optional full CSV inventory
 │   └── inspect_cinnamoroll_parts.py # Legacy single-bundle inspection tool
-├── web_character_viewer\      # Three.js r164 character viewer (live outfits, anims, scrub, emotes, extract UI)
-├── reports\                   # cab_index.json & npc_outfits.json (gitignored), inspection JSONs
-└── extracted\characters\      # Exported GLBs, PNG textures, metadata, index.json (gitignored)
+├── tools\
+│   ├── browser_helper.mjs     # Isolated server.py + headless Playwright launcher
+│   ├── validate_content.mjs   # Content registry & reachability validator CLI
+│   ├── render_prop_thumbs.mjs # Headless WebGL 256x256 prop thumbnail renderer
+│   └── capture_screenshots.mjs # Reproducible local/fallback desktop+mobile screenshot harness
+├── tests\
+│   ├── game_core.test.mjs     # Core gameplay simulation unit tests
+│   ├── save_migration.test.mjs # Save migration, corruption/future recovery & realtime rollover tests
+│   ├── content_validation.test.mjs # Validator & dormant feature-pack continuity tests
+│   └── browser_smoke.mjs      # Desktop + Mobile + Fallback + Feature-toggle Playwright E2E suite
+├── web_character_viewer\      # Three.js r164 character viewer + catalog.html local asset gallery
+├── reports\                   # cab_index.json, npc_outfits.json, env_asset_catalog.json, screenshots/ (gitignored)
+└── extracted\                 # Exported character & prop GLBs, PNG textures, thumbs, index.json (gitignored)
 ```

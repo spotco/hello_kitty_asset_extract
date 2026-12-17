@@ -834,7 +834,7 @@ class GltfBuilder:
             mat_json["alphaMode"] = "BLEND"
         elif tex_info is not None:
             mat_json["pbrMetallicRoughness"]["baseColorTexture"] = {"index": tex_info["texture_index"]}
-            if base_col is not None and base_col[3] < 0.95:
+            if base_col is not None and base_col[3] < 0.95 and (is_unity_transparent or not has_explicit_surface_flag):
                 mat_json["pbrMetallicRoughness"]["baseColorFactor"] = [
                     round(max(0.0, min(1.0, v)), 4) for v in base_col
                 ]
@@ -848,10 +848,11 @@ class GltfBuilder:
                 mat_json["alphaMode"] = "BLEND"
         else:
             if base_col is not None:
+                alpha_val = base_col[3] if (is_unity_transparent or not has_explicit_surface_flag) else 1.0
                 mat_json["pbrMetallicRoughness"]["baseColorFactor"] = [
-                    round(max(0.0, min(1.0, v)), 4) for v in base_col
+                    round(max(0.0, min(1.0, v)), 4) for v in (*base_col[:3], alpha_val)
                 ]
-                if base_col[3] < 0.95:
+                if alpha_val < 0.95:
                     mat_json["alphaMode"] = "BLEND"
             else:
                 mat_json["pbrMetallicRoughness"]["baseColorFactor"] = [0.95, 0.95, 0.95, 1.0]

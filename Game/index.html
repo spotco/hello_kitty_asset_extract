@@ -57,11 +57,10 @@
         </div>
       </header>
 
-      <!-- Active Activity HUD (only visible during minigames like Cloud Star Catch) -->
+      <!-- Active Activity HUD (supports timed, untimed, checklist, and melody minigames!) -->
       <div id="activityHud" class="activity-hud" hidden>
-        <strong id="activityTitle">Cloud Star Catch</strong>
-        <span id="activityScore" class="activity-pill">⭐ 0</span>
-        <span id="activityTimer" class="activity-pill">28s</span>
+        <strong id="activityTitle">Activity</strong>
+        <div id="activitySlots" class="activity-slots"></div>
         <button id="btnActivityCancel" class="activity-stop" type="button" title="Stop activity">✕</button>
       </div>
 

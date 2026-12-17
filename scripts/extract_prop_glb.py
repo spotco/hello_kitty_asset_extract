@@ -14,6 +14,8 @@ from extract_character_glb import (
     BundleSceneIndex,
     GltfBuilder,
     _is_vfx_or_helper_name,
+    _mul_rows,
+    _trs_to_rows,
     pack_glb,
     quat_from_obj,
     vec3_from_obj,
@@ -247,12 +249,69 @@ def extract_prop(
     glb_path = out_dir / "prop.glb"
     glb_path.write_bytes(glb_bytes)
 
+    # Compute overall world-space dimensions from node transforms + mesh POSITION accessor min/max
+    builder.recompute_world_matrices()
+    wx_min = wy_min = wz_min = float("inf")
+    wx_max = wy_max = wz_max = float("-inf")
+    for n_idx, node in enumerate(builder.nodes):
+        m_idx = node.get("mesh")
+        if m_idx is None:
+            continue
+        wrows = builder.node_world_rows.get(n_idx)
+        if wrows is None:
+            continue
+        for prim in builder.meshes[m_idx].get("primitives", []):
+            pos_acc_idx = prim.get("attributes", {}).get("POSITION")
+            if pos_acc_idx is None:
+                continue
+            acc = builder.accessors[pos_acc_idx]
+            lo = acc.get("min")
+            hi = acc.get("max")
+            if not lo or not hi:
+                continue
+            for cx in (lo[0], hi[0]):
+                for cy in (lo[1], hi[1]):
+                    for cz in (lo[2], hi[2]):
+                        tx = wrows[0][0] * cx + wrows[0][1] * cy + wrows[0][2] * cz + wrows[0][3]
+                        ty = wrows[1][0] * cx + wrows[1][1] * cy + wrows[1][2] * cz + wrows[1][3]
+                        tz = wrows[2][0] * cx + wrows[2][1] * cy + wrows[2][2] * cz + wrows[2][3]
+                        wx_min = min(wx_min, tx)
+                        wx_max = max(wx_max, tx)
+                        wy_min = min(wy_min, ty)
+                        wy_max = max(wy_max, ty)
+                        wz_min = min(wz_min, tz)
+                        wz_max = max(wz_max, tz)
+
+    if wx_min < float("inf"):
+        dimensions = {
+            "width": round(wx_max - wx_min, 3),
+            "height": round(wy_max - wy_min, 3),
+            "depth": round(wz_max - wz_min, 3),
+        }
+    else:
+        dimensions = {"width": 0.0, "height": 0.0, "depth": 0.0}
+
+    # Inspect any AnimationClip names bundled alongside the prop
+    anim_clips: list[str] = []
+    for obj in env.objects:
+        if obj.type.name == "AnimationClip":
+            try:
+                cname = (getattr(obj.read(), "m_Name", "") or "").strip()
+                if cname and cname != "Take 001" and cname not in anim_clips:
+                    anim_clips.append(cname)
+            except Exception:
+                pass
+
+    thumb_path = out_dir / "thumb.png"
     entry = {
         "slug": out_slug,
         "label": label or out_slug.replace("_", " ").title(),
         "category": category,
         "bundle": bundle_name,
         "glb": f"/extracted/props/{out_slug}/prop.glb",
+        "thumb": f"/extracted/props/{out_slug}/thumb.png" if thumb_path.is_file() else None,
+        "dimensions": dimensions,
+        "animationClips": anim_clips,
         "vertexCount": builder.total_vertices,
         "triangleCount": builder.total_triangles,
         "textureCount": len(builder.texture_cache),
@@ -262,7 +321,10 @@ def extract_prop(
     }
     write_json(out_dir / "metadata.json", entry)
     update_props_index(entry)
-    print(f"  + prop '{out_slug}' ({bundle_name}): {entry['triangleCount']} tris, {entry['textureCount']} tex, {entry['sizeKB']} KB")
+    print(
+        f"  + prop '{out_slug}' ({bundle_name}): {entry['triangleCount']} tris, {entry['textureCount']} tex, "
+        f"{dimensions['width']}x{dimensions['height']}x{dimensions['depth']}m, {entry['sizeKB']} KB"
+    )
     return entry
 
 

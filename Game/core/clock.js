@@ -110,8 +110,48 @@ export class GameClock {
     return phase;
   }
 
-  update(dt) {
-    if (this.data.clock.mode !== 'cozy') return;
+  static formatLocalDateKey(dateObj = new Date()) {
+    const y = dateObj.getFullYear();
+    const m = String(dateObj.getMonth() + 1).padStart(2, '0');
+    const d = String(dateObj.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  }
+
+  /**
+   * Check real-time calendar date rollover (fixes realtime-mode daily respawn & NPC chat reset).
+   * Returns true if a new calendar day was triggered.
+   */
+  checkRealtimeRollover(nowDate = new Date()) {
+    if (this.data.clock.mode !== 'realtime') return false;
+    const todayKey = GameClock.formatLocalDateKey(nowDate);
+    const prevKey = this.data.clock.lastRealDate;
+    this.data.clock.lastRealDate = todayKey;
+    if (prevKey && prevKey !== todayKey && todayKey > prevKey) {
+      this.data.clock.day += 1;
+      this._lastPhase = this.getPhase();
+      this.events.emit('clock:newDay', { day: this.day, dateKey: todayKey });
+      this.events.emit('clock:phase', { phase: this._lastPhase, day: this.day });
+      this.events.emit('clock:tick', { day: this.day, minutesOfDay: this.minutesOfDay, phase: this._lastPhase });
+      return true;
+    }
+    return false;
+  }
+
+  update(dt, nowDate = new Date()) {
+    if (this.data.clock.mode === 'realtime') {
+      this._accumSec += dt;
+      if (this._accumSec >= 5.0) {
+        this._accumSec = 0;
+        const rolled = this.checkRealtimeRollover(nowDate);
+        const phase = this.getPhase();
+        if (!rolled && phase !== this._lastPhase) {
+          this._lastPhase = phase;
+          this.events.emit('clock:phase', { phase, day: this.day });
+        }
+        this.events.emit('clock:tick', { day: this.day, minutesOfDay: this.minutesOfDay, phase });
+      }
+      return;
+    }
     // Gentle 1 in-game minute per 3 real seconds (relaxing 72-minute full day)
     this._accumSec += dt;
     if (this._accumSec >= 3.0) {

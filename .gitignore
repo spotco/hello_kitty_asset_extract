@@ -1,13 +1,18 @@
 # Extracted/copied game assets and converted media
 /extracted/
 
-# Generated reports
+# Generated reports & local visual verification captures
 /reports/*.csv
 /reports/cab_index.json
 /reports/npc_outfits.json
+/reports/env_asset_catalog.json
+/reports/screenshots/
 /reports/summary.txt
 /reports/bundle_summary.txt
 /scripts/reports/
+
+# Node dev dependencies (playwright-core)
+/node_modules/
 
 # Python caches and local runtime noise
 __pycache__/

@@ -1,8 +1,9 @@
 import * as THREE from '../web_character_viewer/vendor/three.module.js';
 
 import { EventBus } from './core/events.js';
-import { SaveManager } from './core/save.js';
+import { DEFAULT_SAVE_KEY, SaveManager } from './core/save.js';
 import { ContentRegistry } from './core/registry.js';
+import { FeatureManager } from './core/features.js';
 import { GameClock } from './core/clock.js';
 import { GameState } from './core/game_state.js';
 import { SoundEngine } from './core/audio.js';
@@ -12,6 +13,7 @@ import { DialogueEngine } from './systems/dialogue.js';
 import { InteractionSystem } from './systems/interaction.js';
 import { PlacementSystem } from './systems/placement.js';
 import { ActivityRunner } from './systems/activities.js';
+import { DebugTools, isDebugEnabled } from './systems/debug.js';
 import { GameUI } from './systems/ui.js';
 
 import { createBlobShadowTexture, registerProceduralPropFallbacks } from './world/prop_builders.js';
@@ -26,8 +28,23 @@ import { ITEMS } from './content/items.js';
 import { NPCS } from './content/npcs.js';
 import { QUESTS } from './content/quests.js';
 import { STAR_CATCH_ACTIVITY } from './content/activities.js';
+import { createTropicalMusicBoxPack } from './content/packs/tropical_music_box.js';
 
-// --- 1. Register Content Packs (Items, NPCs, Quests, Areas, Activities) ---
+// --- 0. Parse URL Playtest / Automation Parameters ---
+const urlParams = new URLSearchParams(window.location.search);
+const debugMode = isDebugEnabled(window.location.search);
+const customSaveKey = urlParams.get('saveKey') || DEFAULT_SAVE_KEY;
+const forceFallbackProps = urlParams.get('fallback') === '1' || urlParams.get('fallback') === 'true';
+const forcedTimePhase = urlParams.get('time'); // morning | day | golden | starlight
+const startFresh = urlParams.get('fresh') === '1';
+
+// --- 1. Core Systems (Events, Versioned Save, Clock, Registry, Features, Assets) ---
+const events = new EventBus();
+const saveManager = new SaveManager({ key: customSaveKey });
+const initialSave = startFresh ? saveManager.reset() : saveManager.load();
+const clock = new GameClock(initialSave, events);
+clock.checkRealtimeRollover();
+
 const registry = new ContentRegistry();
 registry.registerItems(ITEMS);
 registry.registerNpcs(NPCS);
@@ -37,15 +54,29 @@ registry.registerArea(COTTAGE_INTERIOR_AREA);
 registry.registerArea(STARLIGHT_BEACH_AREA);
 registry.registerActivity(STAR_CATCH_ACTIVITY);
 
-// --- 2. Core Systems (Events, Versioned Save, Clock, State, Audio, Assets) ---
-const events = new EventBus();
-const saveManager = new SaveManager();
-const initialSave = saveManager.load();
-const clock = new GameClock(initialSave, events);
-const gameState = new GameState({ saveManager, registry, events, initialData: initialSave });
-const sound = new SoundEngine(gameState.data.settings.muted);
-const assets = new AssetManager();
+const sound = new SoundEngine(initialSave.settings.muted);
+const assets = new AssetManager({ forceProceduralFallback: forceFallbackProps });
 registerProceduralPropFallbacks(assets);
+
+// Apply enabled isolated content packs (respecting ?disable=<id> & persisted save overrides)
+const areaHooks = [];
+const features = new FeatureManager({
+  saveData: initialSave,
+  urlOverrides: FeatureManager.parseUrlOverrides(window.location.search),
+  events,
+});
+features.registerPack(createTropicalMusicBoxPack({ THREE }));
+features.applyEnabledPacks({ registry, assets, areaHooks });
+
+const gameState = new GameState({ saveManager, registry, events, initialData: initialSave });
+
+if (forcedTimePhase) {
+  const phaseMins = { morning: 9 * 60, day: 13 * 60 + 25, golden: 18 * 60 + 15, starlight: 21 * 60 + 30 };
+  if (forcedTimePhase in phaseMins) {
+    gameState.data.clock.mode = 'cozy';
+    gameState.data.clock.minutesOfDay = phaseMins[forcedTimePhase];
+  }
+}
 
 // --- 3. Three.js Renderer, Scene & Animal Crossing Elevated Camera ---
 const canvas = document.getElementById('gameCanvas');
@@ -101,6 +132,7 @@ const ui = new GameUI({
   dialogue,
   sound,
   placement,
+  features,
   callbacks: {
     onToggleFly: () => toggleFlyMode(),
     onInteract: () => triggerPrimaryInteract(),
@@ -126,17 +158,37 @@ const ui = new GameUI({
       ui.notify(`📷 Camera: ${CAMERA_MODES[cameraModeIdx].name}`, 1.8);
     },
     onExportSave: () => saveManager.exportJson(gameState.data),
+    onImportSave: (rawJson) => {
+      const res = saveManager.safeImportJson(rawJson);
+      if (res.ok) {
+        gameState.replaceData(res.data);
+        clock.data = res.data;
+        const targetArea = registry.getArea(res.data.player.areaId) ? res.data.player.areaId : 'cloudberry_cove';
+        travelToArea(targetArea, {
+          customPos: [res.data.player.position[0], res.data.player.position[2], res.data.player.yaw || 0],
+          fade: false,
+        });
+      }
+      return res;
+    },
     onResetSave: async () => {
-      const fresh = saveManager.reset();
-      gameState.replaceData(fresh);
-      clock.data = fresh;
-      await travelToArea(fresh.player.areaId, { customPos: [fresh.player.position[0], fresh.player.position[2], fresh.player.yaw] });
-      const defOutfit = cinnamorollOutfits.find((o) => o.id === 'default') || cinnamorollOutfits[0];
-      if (defOutfit) await equipOutfit(defOutfit, { burst: false, silent: true });
-      ui.notify('✨ Island reset back to sunny Day 1!', 3.0);
+      await resetToFresh();
     },
   },
 });
+
+async function resetToFresh() {
+  const fresh = saveManager.reset();
+  gameState.replaceData(fresh);
+  clock.data = fresh;
+  await travelToArea(fresh.player.areaId, {
+    customPos: [fresh.player.position[0], fresh.player.position[2], fresh.player.yaw],
+    fade: false,
+  });
+  const defOutfit = cinnamorollOutfits.find((o) => o.id === 'default') || cinnamorollOutfits[0];
+  if (defOutfit) await equipOutfit(defOutfit, { burst: false, silent: true });
+  ui.notify('✨ Island reset back to sunny Day 1!', 3.0);
+}
 
 const areaManager = new AreaManager({
   scene,
@@ -147,6 +199,7 @@ const areaManager = new AreaManager({
   events,
   sound,
   shadowTex,
+  areaHooks,
   notify: (msg, dur) => ui.notify(msg, dur),
 });
 
@@ -525,11 +578,44 @@ async function init() {
 
   ui.setLoading(false);
   ui.refreshHud();
-  ui.notify('☁️ Welcome to Cloudberry Cove! Walk up to Pekkle or forage glowing Cloudberries!', 4.4);
+  if (saveManager.lastLoadStatus.status !== 'ok') {
+    ui.notify(`⚠️ ${saveManager.lastLoadStatus.warning} (Backup preserved.)`, 5.0);
+  } else {
+    ui.notify('☁️ Welcome to Cloudberry Cove! Walk up to Pekkle or forage glowing Cloudberries!', 4.4);
+  }
+
+  // Initialize gated Developer Playtest Tools (UI ONLY mounts when ?debug=1)
+  const debugTools = new DebugTools({
+    registry,
+    events,
+    saveManager,
+    clock,
+    gameState,
+    features,
+    assets,
+    player,
+    areaManager,
+    dialogue,
+    interactions,
+    placement,
+    activities,
+    ui,
+    travelToArea,
+    equipOutfitById: async (id) => {
+      const o = cinnamorollOutfits.find((x) => x.id === id);
+      if (o) await equipOutfit(o, { burst: true });
+    },
+    resetToFresh,
+  });
+  if (debugMode) {
+    debugTools.mountOverlay();
+    window.__DEBUG__ = debugTools.createApi();
+  }
 
   // Expose clean debug/test handle for future agents & browser smoke tests
   window.__GAME__ = {
     registry,
+    features,
     events,
     saveManager,
     clock,
@@ -568,6 +654,10 @@ async function init() {
       },
       placedCount: gameState.getPlacedProps(areaManager.currentAreaDef?.id || 'cloudberry_cove').length,
       extractedPropsLoaded: assets._propIndex.size,
+      fallbackMode: Boolean(assets.forceProceduralFallback),
+      missingAssets: assets.missingAssetDiagnostics.slice(),
+      features: features.listPacks(),
+      debugEnabled: debugMode,
       nearestPrompt: interactions.activeTarget?.label || null,
     }),
   };

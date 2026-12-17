@@ -3,16 +3,18 @@ from __future__ import annotations
 
 import http.server
 import json
+import os
 import re
 import subprocess
 import sys
 import urllib.parse
 from pathlib import Path
 
-PORT = 5173
+PORT = int(os.environ.get("PORT", "5173"))
 ROOT = Path(__file__).parent.resolve()
 INDEX_PATH = ROOT / "extracted" / "characters" / "index.json"
 PROPS_INDEX_PATH = ROOT / "extracted" / "props" / "index.json"
+ENV_CATALOG_PATH = ROOT / "reports" / "env_asset_catalog.json"
 OUTFITS_PATH = ROOT / "reports" / "npc_outfits.json"
 
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -162,10 +164,52 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         if parsed.path == "/api/props":
             self.send_json(200, self.read_props_index())
             return
+        if parsed.path == "/api/catalog":
+            self.handle_catalog_get(parsed)
+            return
         super().do_GET()
 
+    def handle_catalog_get(self, parsed):
+        try:
+            from asset_catalog import load_catalog, search_catalog
+            payload = load_catalog()
+            params = urllib.parse.parse_qs(parsed.query)
+            q = (params.get("q") or [""])[0]
+            cat = (params.get("category") or [""])[0]
+            tag = (params.get("tag") or [""])[0]
+            ext_only = (params.get("extracted") or [""])[0] in ("1", "true", "yes")
+            limit = min(500, max(1, int((params.get("limit") or ["60"])[0] or 60)))
+            matches = search_catalog(payload, query=q, category=cat, tag=tag, extracted_only=ext_only, limit=limit)
+            self.send_json(
+                200,
+                {
+                    "totalAssets": payload.get("totalAssets", 0),
+                    "extractedCount": payload.get("extractedCount", 0),
+                    "categoryCounts": payload.get("categoryCounts", {}),
+                    "count": len(matches),
+                    "assets": matches,
+                },
+            )
+        except Exception as exc:
+            self.send_json(500, {"error": str(exc)})
+
     def do_POST(self):
-        parsed = urllib.parse.urlparse(self.path)
+        parsed = urllib.parse.parse_qs if False else urllib.parse.urlparse(self.path)
+        if parsed.path == "/api/extract_prop":
+            params = urllib.parse.parse_qs(parsed.query)
+            target = ((params.get("target") or [None])[0] or "").strip()
+            if not target or not re.fullmatch(r"[A-Za-z0-9_\-]+", target):
+                self.send_error(400, "Invalid or missing target parameter")
+                return
+            cmd = [sys.executable, "scripts/asset_catalog.py", "extract", target]
+            proc = subprocess.run(cmd, cwd=str(ROOT), capture_output=True, text=True, encoding="utf-8")
+            logs = ["$ " + " ".join(cmd[1:])]
+            if proc.stdout:
+                logs.extend(line for line in proc.stdout.splitlines() if line.strip())
+            if proc.stderr:
+                logs.extend(line for line in proc.stderr.splitlines() if line.strip())
+            self.send_json(200 if proc.returncode == 0 else 500, {"ok": proc.returncode == 0, "target": target, "log": logs})
+            return
         if parsed.path != "/api/extract":
             self.send_error(404)
             return
