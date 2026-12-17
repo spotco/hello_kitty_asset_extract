@@ -12,6 +12,7 @@ from pathlib import Path
 PORT = 5173
 ROOT = Path(__file__).parent.resolve()
 INDEX_PATH = ROOT / "extracted" / "characters" / "index.json"
+PROPS_INDEX_PATH = ROOT / "extracted" / "props" / "index.json"
 OUTFITS_PATH = ROOT / "reports" / "npc_outfits.json"
 
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -158,6 +159,9 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         if parsed.path == "/api/characters":
             self.send_json(200, build_characters_payload(self.read_index()))
             return
+        if parsed.path == "/api/props":
+            self.send_json(200, self.read_props_index())
+            return
         super().do_GET()
 
     def do_POST(self):
@@ -226,6 +230,12 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return json.loads(INDEX_PATH.read_text(encoding="utf-8"))
         except Exception:
             return {"characters": []}
+
+    def read_props_index(self) -> dict:
+        try:
+            return json.loads(PROPS_INDEX_PATH.read_text(encoding="utf-8"))
+        except Exception:
+            return {"props": []}
 
     def send_json(self, status: int, payload: dict):
         data = json.dumps(payload, indent=2).encode("utf-8")
