@@ -207,11 +207,14 @@ export class GameUI {
     this.events.on('activity:started', ({ title, hud }) => {
       this.els.activityTitle.textContent = title;
       if (hud) {
+        hud.title = title;
         renderFlexibleActivityHud(this.els.activityHud, hud);
       }
       this.els.activityHud.hidden = false;
     });
     this.events.on('activity:hud', (hud) => {
+      const runningTitle = this.callbacks.getActivityTitle?.();
+      if (runningTitle && hud) hud.title = runningTitle;
       renderFlexibleActivityHud(this.els.activityHud, hud);
     });
     this.events.on('activity:finished', ({ message }) => {

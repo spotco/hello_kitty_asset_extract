@@ -29,6 +29,7 @@ import { NPCS } from './content/npcs.js';
 import { QUESTS } from './content/quests.js';
 import { STAR_CATCH_ACTIVITY } from './content/activities.js';
 import { createTropicalMusicBoxPack } from './content/packs/tropical_music_box.js';
+import { createLuckyLanternPack } from './content/packs/lucky_lantern_festival.js';
 
 // --- 0. Parse URL Playtest / Automation Parameters ---
 const urlParams = new URLSearchParams(window.location.search);
@@ -66,6 +67,7 @@ const features = new FeatureManager({
   events,
 });
 features.registerPack(createTropicalMusicBoxPack({ THREE }));
+features.registerPack(createLuckyLanternPack({ THREE }));
 features.applyEnabledPacks({ registry, assets, areaHooks });
 
 const gameState = new GameState({ saveManager, registry, events, initialData: initialSave });
@@ -144,6 +146,7 @@ const ui = new GameUI({
       }
     },
     onCancelActivity: () => activities.cancel(),
+    getActivityTitle: () => activities.currentDef?.title || null,
     onSetEmote: (emote) => {
       player.setEmote(emote);
       gameState.setEmote(emote);

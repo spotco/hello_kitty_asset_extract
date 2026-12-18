@@ -13,6 +13,7 @@ import { NPCS } from '../Game/content/npcs.js';
 import { QUESTS } from '../Game/content/quests.js';
 import { ALL_AREA_MANIFESTS } from '../Game/content/areas_manifest.js';
 import { createTropicalMusicBoxPack, TROPICAL_MUSIC_BOX_PACK_ID } from '../Game/content/packs/tropical_music_box.js';
+import { createLuckyLanternPack, LUCKY_LANTERN_PACK_ID } from '../Game/content/packs/lucky_lantern_festival.js';
 
 class MemoryStorage {
   constructor() {
@@ -38,14 +39,23 @@ test('Real repository content validates with zero errors both with sample pack O
     ALL_AREA_MANIFESTS.forEach((a) => registry.registerArea(a));
     registry.registerActivity({ id: 'star_catch', title: 'Cloud Star Catch' });
 
-    const features = new FeatureManager({ urlOverrides: new Map([[TROPICAL_MUSIC_BOX_PACK_ID, enabled]]) });
+    const features = new FeatureManager({
+      urlOverrides: new Map([
+        [TROPICAL_MUSIC_BOX_PACK_ID, enabled],
+        [LUCKY_LANTERN_PACK_ID, enabled],
+      ]),
+    });
     features.registerPack(createTropicalMusicBoxPack());
+    features.registerPack(createLuckyLanternPack());
     features.applyEnabledPacks({ registry });
 
     const report = validateRegistry(registry);
     assert.equal(report.ok, true, `Validation failed (enabled=${enabled}): ${report.errors.join('; ')}`);
     assert.equal(Boolean(registry.getItem('tmb.tropical_music_box')), enabled);
     assert.equal(Boolean(registry.getQuest('tmb.sound_of_the_cove')), enabled);
+    assert.equal(Boolean(registry.getItem('lucky_lantern.glowing_lantern')), enabled);
+    assert.equal(Boolean(registry.getQuest('lucky_lantern.festival_glow')), enabled);
+    assert.equal(Boolean(registry.getActivity('lucky_lantern.lantern_hunt')), enabled);
   }
 });
 
@@ -120,10 +130,14 @@ test('Disabling a feature pack preserves dormant player progress without data lo
 
     const features = new FeatureManager({
       saveData: data,
-      urlOverrides: new Map([[TROPICAL_MUSIC_BOX_PACK_ID, packEnabled]]),
+      urlOverrides: new Map([
+        [TROPICAL_MUSIC_BOX_PACK_ID, packEnabled],
+        [LUCKY_LANTERN_PACK_ID, packEnabled],
+      ]),
       events,
     });
     features.registerPack(createTropicalMusicBoxPack());
+    features.registerPack(createLuckyLanternPack());
     features.applyEnabledPacks({ registry });
     const state = new GameState({ saveManager: sm, registry, events, initialData: data });
     return { sm, registry, features, state };
@@ -155,4 +169,55 @@ test('Disabling a feature pack preserves dormant player progress without data lo
   assert.equal(s3.state.getItemCount('tmb.tropical_music_box'), 1);
   assert.equal(s3.state.getQuestStatus('tmb.sound_of_the_cove'), 'completed');
   assert.ok(s3.state.getPlacedProps('cottage_interior').some((p) => p.uid === placed.uid));
+});
+
+test('Lucky Lantern Festival pack registers isolated content and preserves dormant lantern progress', () => {
+  const storage = new MemoryStorage();
+
+  const buildSession = (packEnabled) => {
+    const events = new EventBus();
+    const sm = new SaveManager({ storage, key: 'test_lucky_lantern_dormancy' });
+    const data = sm.load();
+    const registry = new ContentRegistry();
+    registry.registerItems(ITEMS);
+    registry.registerNpcs(NPCS);
+    registry.registerQuests(QUESTS);
+    ALL_AREA_MANIFESTS.forEach((a) => registry.registerArea(a));
+    registry.registerActivity({ id: 'star_catch', title: 'Cloud Star Catch' });
+
+    const features = new FeatureManager({
+      saveData: data,
+      urlOverrides: new Map([[LUCKY_LANTERN_PACK_ID, packEnabled]]),
+      events,
+    });
+    features.registerPack(createLuckyLanternPack());
+    features.applyEnabledPacks({ registry });
+    const state = new GameState({ saveManager: sm, registry, events, initialData: data });
+    return { sm, registry, features, state };
+  };
+
+  // Session 1: pack enabled — hunt the lanterns, finish the quest, place the reward.
+  const s1 = buildSession(true);
+  assert.ok(s1.registry.getItem('lucky_lantern.glowing_lantern'));
+  assert.ok(s1.registry.getActivity('lucky_lantern.lantern_hunt'));
+  s1.state.startQuest('lucky_lantern.festival_glow');
+  s1.state.setFlag('lucky_lantern.hunt_completed', true);
+  s1.state.recordActivityScore('lucky_lantern.lantern_hunt', 8);
+  assert.equal(s1.state.completeQuest('lucky_lantern.festival_glow').ok, true);
+  const placed = s1.state.placeDecoration('cloudberry_cove', 'lucky_lantern.glowing_lantern', 2.5, 0, -2.5);
+  assert.ok(placed);
+
+  // Session 2: pack disabled — content is unregistered but dormant save data survives.
+  const s2 = buildSession(false);
+  assert.equal(s2.registry.getItem('lucky_lantern.glowing_lantern'), null);
+  assert.equal(s2.registry.getActivity('lucky_lantern.lantern_hunt'), null);
+  assert.ok(s2.state.data.quests.completed.includes('lucky_lantern.festival_glow'));
+  assert.ok(s2.state.getPlacedProps('cloudberry_cove').some((p) => p.uid === placed.uid));
+  s2.state.addPearls(10);
+  s2.sm.saveNow(s2.state.data);
+
+  // Session 3: pack re-enabled — the player's lantern & quest progress are intact.
+  const s3 = buildSession(true);
+  assert.equal(s3.state.getQuestStatus('lucky_lantern.festival_glow'), 'completed');
+  assert.ok(s3.state.getPlacedProps('cloudberry_cove').some((p) => p.uid === placed.uid));
 });

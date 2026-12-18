@@ -195,10 +195,68 @@ async function main() {
           await desktopPage.waitForTimeout(60);
         }
         await desktopPage.waitForFunction(() => document.getElementById('activityHud').hidden === true);
+        await desktopPage.waitForTimeout(120);
         const playedMelody = await desktopPage.evaluate(() =>
           window.__GAME__.state.getFlag('tmb.played_full_melody'),
         );
         assert.equal(playedMelody, true, 'Completing Tropical Melody Chime should set tmb.played_full_melody');
+
+        // New feature: Lucky Lantern Festival pack — start hunt from cove shrine
+        const lanternShrinePos = await desktopPage.evaluate(() => {
+          const t = window.__GAME__.areaManager.dynamicInteractables.find((x) => x.id === 'lucky_lantern_cove_shrine');
+          return t ? [t.x, t.z] : null;
+        });
+        assert.ok(lanternShrinePos, 'Expected Lucky Lantern shrine from pack.lucky_lantern_festival');
+        await desktopPage.evaluate(async ([x, z]) => {
+          await window.__DEBUG__.teleport('cloudberry_cove', x, z);
+        }, lanternShrinePos);
+        // Force the frame loop to refresh proximity target after debug teleport.
+        await desktopPage.waitForTimeout(250);
+        await desktopPage.waitForSelector('#interactPrompt:not([hidden])');
+        const activeLanternTarget = await desktopPage.evaluate(() =>
+          window.__GAME__.interactions.activeTarget?.id,
+        );
+        assert.equal(activeLanternTarget, 'lucky_lantern_cove_shrine', 'Lantern shrine should be the active interaction target');
+        await desktopPage.keyboard.press('KeyE');
+        await desktopPage.waitForSelector('#activityHud:not([hidden])');
+        await desktopPage.waitForFunction(
+          () => document.getElementById('activityTitle').textContent === 'Lucky Lantern Hunt',
+          null,
+          { timeout: 5000 },
+        ).catch(() => {});
+        const lanternHud = await desktopPage.evaluate(() => ({
+          title: document.getElementById('activityTitle').textContent,
+          text: document.getElementById('activitySlots').textContent,
+          progress: document.querySelector('.activity-progress-fill')?.style.width,
+        }));
+        assert.equal(lanternHud.title, 'Lucky Lantern Hunt');
+        assert.match(lanternHud.text, /Lanterns/);
+        assert.ok(lanternHud.progress, 'Lantern Hunt should display a progress bar');
+
+        // Gather 8 lanterns by teleporting to each spawned lantern group in the active instance
+        const huntResult = await desktopPage.evaluate(async () => {
+          const instance = window.__GAME__.activities.current;
+          if (!instance) return { error: 'no active lantern hunt instance' };
+          for (let i = 0; i < 8; i++) {
+            const l = instance.lanterns?.[0];
+            if (!l) return { error: 'no lanterns left', i };
+            instance.update(0.016, i, {
+              x: l.x,
+              y: 0,
+              z: l.z,
+            }, instance.playerHover || 0);
+          }
+          instance.finishEarly();
+          return {
+            huntFinished: !window.__GAME__.activities.isRunning(),
+            flag: window.__GAME__.state.getFlag('lucky_lantern.hunt_completed'),
+            best: window.__GAME__.state.data.activities.bestScores['lucky_lantern.lantern_hunt'],
+          };
+        });
+        assert.equal(huntResult.error, undefined, `Lantern hunt gathering failed: ${huntResult.error}`);
+        assert.equal(huntResult.huntFinished, true, 'Lantern Hunt should finish automatically when timer expires');
+        assert.equal(huntResult.flag, true, 'Lantern Hunt should set lucky_lantern.hunt_completed');
+        assert.ok(huntResult.best >= 8, `Expected best lantern score >= 8, got ${huntResult.best}`);
 
         // Travel to Cottage Interior & place Cottage Lamp via Bag UI
         await desktopPage.evaluate(() => window.__DEBUG__.teleport('cottage_interior'));
@@ -274,7 +332,7 @@ async function main() {
       // -----------------------------------------------------------------------
       await runCase('Desktop: disabling pack.tropical_music_box removes pack cleanly & preserves dormant save', async () => {
         await desktopPage.goto(
-          `${server.baseUrl}/Game/?saveKey=smoke_desktop&debug=1&disable=pack.tropical_music_box&time=day`,
+          `${server.baseUrl}/Game/?saveKey=smoke_desktop&debug=1&disable=pack.tropical_music_box,pack.lucky_lantern_festival&time=day`,
           { waitUntil: 'domcontentloaded' },
         );
         await waitForGameReady(desktopPage);
@@ -295,10 +353,22 @@ async function main() {
         assert.equal(disabledCheck.hasShrine, false, 'Pack shrine must not spawn when disabled');
         assert.equal(disabledCheck.dormantFlagStillSaved, true, 'Dormant pack save flag must be preserved');
         assert.equal(disabledCheck.coreQuestStillDone, true, 'Core quest state must remain intact');
+        const lanternDisabled = await desktopPage.evaluate(() => ({
+          hasLanternItem: Boolean(window.__GAME__.registry.getItem('lucky_lantern.glowing_lantern')),
+          hasLanternActivity: Boolean(window.__GAME__.registry.getActivity('lucky_lantern.lantern_hunt')),
+          hasLanternShrine: Boolean(
+            window.__GAME__.areaManager.dynamicInteractables.find((x) => x.id === 'lucky_lantern_cove_shrine'),
+          ),
+          dormantLanternFlag: window.__GAME__.state.getFlag('lucky_lantern.hunt_completed'),
+        }));
+        assert.equal(lanternDisabled.hasLanternItem, false, 'Lantern item must not register when pack disabled');
+        assert.equal(lanternDisabled.hasLanternActivity, false, 'Lantern activity must not register when pack disabled');
+        assert.equal(lanternDisabled.hasLanternShrine, false, 'Lantern shrine must not spawn when pack disabled');
+        assert.equal(lanternDisabled.dormantLanternFlag, true, 'Dormant lantern hunt flag must be preserved');
 
         // Re-enable and verify pack returns cleanly
         await desktopPage.goto(
-          `${server.baseUrl}/Game/?saveKey=smoke_desktop&debug=1&enable=pack.tropical_music_box&time=day`,
+          `${server.baseUrl}/Game/?saveKey=smoke_desktop&debug=1&enable=pack.tropical_music_box,pack.lucky_lantern_festival&time=day`,
           { waitUntil: 'domcontentloaded' },
         );
         await waitForGameReady(desktopPage);
@@ -309,11 +379,21 @@ async function main() {
           ),
           flagStillTrue: window.__GAME__.state.getFlag('tmb.played_full_melody'),
         }));
+        const lanternReenabled = await desktopPage.evaluate(() => ({
+          hasLanternItem: Boolean(window.__GAME__.registry.getItem('lucky_lantern.glowing_lantern')),
+          hasLanternShrine: Boolean(
+            window.__GAME__.areaManager.dynamicInteractables.find((x) => x.id === 'lucky_lantern_cove_shrine'),
+          ),
+          dormantLanternFlag: window.__GAME__.state.getFlag('lucky_lantern.hunt_completed'),
+        }));
         assert.equal(reenabledCheck.hasPackItem, true);
         assert.equal(reenabledCheck.hasShrine, true);
         assert.equal(reenabledCheck.flagStillTrue, true);
+        assert.equal(lanternReenabled.hasLanternItem, true);
+        assert.equal(lanternReenabled.hasLanternShrine, true);
+        assert.equal(lanternReenabled.dormantLanternFlag, true);
         desktopErrs.assertClean('feature toggle');
-        return 'pack cleanly unloaded and restored with dormant state intact';
+        return 'both packs cleanly unloaded and restored with dormant state intact';
       });
     } finally {
       await desktopCtx.close();

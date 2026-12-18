@@ -144,6 +144,8 @@ export function renderFlexibleActivityHud(containerEl, hud) {
   if (!containerEl || !hud) return;
   const titleEl = containerEl.querySelector('#activityTitle');
   const slotsEl = containerEl.querySelector('#activitySlots');
+  // The HUD container is reused across activities, so always refresh the title from
+  // the current activity's HUD state (the `activity:started` event also sets it).
   if (titleEl && hud.title && titleEl.textContent !== hud.title) {
     titleEl.textContent = hud.title;
   }
