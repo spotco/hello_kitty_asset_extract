@@ -156,3 +156,48 @@ test('Disabling a feature pack preserves dormant player progress without data lo
   assert.equal(s3.state.getQuestStatus('tmb.sound_of_the_cove'), 'completed');
   assert.ok(s3.state.getPlacedProps('cottage_interior').some((p) => p.uid === placed.uid));
 });
+
+test('FeatureManager rebinds saveData across save import and reset so feature toggles persist on reload', () => {
+  const storage = new MemoryStorage();
+  const events = new EventBus();
+  const sm = new SaveManager({ storage, key: 'test_feature_rebind' });
+  const initialSave = sm.load();
+
+  const registry = new ContentRegistry();
+  registry.registerItems(ITEMS);
+  registry.registerNpcs(NPCS);
+  registry.registerQuests(QUESTS);
+  ALL_AREA_MANIFESTS.forEach((a) => registry.registerArea(a));
+  registry.registerActivity({ id: 'star_catch', title: 'Cloud Star Catch' });
+
+  const features = new FeatureManager({ saveData: initialSave, events });
+  features.registerPack(createTropicalMusicBoxPack());
+  const state = new GameState({ saveManager: sm, registry, events, initialData: initialSave });
+
+  // Import a save JSON -> replaceData should rebind features.saveData
+  const exported = sm.exportJson({ ...initialSave, player: { ...initialSave.player, pearls: 77 } });
+  const imported = sm.safeImportJson(exported);
+  assert.equal(imported.ok, true);
+  state.replaceData(imported.data);
+  assert.equal(features.saveData, imported.data);
+
+  // Toggling feature pack now must mutate imported.data and persist on reload
+  features.setEnabled(TROPICAL_MUSIC_BOX_PACK_ID, false);
+  state.touch({ immediate: true });
+  assert.equal(initialSave.features[TROPICAL_MUSIC_BOX_PACK_ID], undefined);
+  assert.equal(imported.data.features[TROPICAL_MUSIC_BOX_PACK_ID], false);
+
+  const afterImportReload = sm.load();
+  assert.equal(afterImportReload.features[TROPICAL_MUSIC_BOX_PACK_ID], false);
+
+  // Reset to fresh -> replaceData should rebind features.saveData to the fresh save
+  const fresh = sm.reset();
+  state.replaceData(fresh);
+  assert.equal(features.saveData, fresh);
+  assert.equal(features.isEnabled(TROPICAL_MUSIC_BOX_PACK_ID), true);
+
+  features.setEnabled(TROPICAL_MUSIC_BOX_PACK_ID, false);
+  state.touch({ immediate: true });
+  const afterResetReload = sm.load();
+  assert.equal(afterResetReload.features[TROPICAL_MUSIC_BOX_PACK_ID], false);
+});

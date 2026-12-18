@@ -174,6 +174,7 @@ export class DebugTools {
         if (res.ok) {
           c.gameState.replaceData(res.data);
           c.clock.data = res.data;
+          c.features.setSaveData(res.data);
         }
         return res;
       },

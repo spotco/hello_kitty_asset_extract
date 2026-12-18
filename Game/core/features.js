@@ -11,6 +11,16 @@ export class FeatureManager {
     this.urlOverrides = urlOverrides || new Map(); // id -> boolean
     this.packs = new Map();
     this.applied = new Set();
+
+    if (this.events) {
+      this.events.on('state:reloaded', ({ state }) => {
+        this.saveData = state || null;
+      });
+    }
+  }
+
+  setSaveData(saveData) {
+    this.saveData = saveData || null;
   }
 
   static parseUrlOverrides(searchString = '') {

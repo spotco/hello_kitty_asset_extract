@@ -163,6 +163,7 @@ const ui = new GameUI({
       if (res.ok) {
         gameState.replaceData(res.data);
         clock.data = res.data;
+        features.setSaveData(res.data);
         const targetArea = registry.getArea(res.data.player.areaId) ? res.data.player.areaId : 'cloudberry_cove';
         travelToArea(targetArea, {
           customPos: [res.data.player.position[0], res.data.player.position[2], res.data.player.yaw || 0],
@@ -181,6 +182,7 @@ async function resetToFresh() {
   const fresh = saveManager.reset();
   gameState.replaceData(fresh);
   clock.data = fresh;
+  features.setSaveData(fresh);
   await travelToArea(fresh.player.areaId, {
     customPos: [fresh.player.position[0], fresh.player.position[2], fresh.player.yaw],
     fade: false,

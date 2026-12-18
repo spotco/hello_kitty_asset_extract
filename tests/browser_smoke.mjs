@@ -312,8 +312,26 @@ async function main() {
         assert.equal(reenabledCheck.hasPackItem, true);
         assert.equal(reenabledCheck.hasShrine, true);
         assert.equal(reenabledCheck.flagStillTrue, true);
+
+        // Reset save, then toggle pack OFF and verify it persists across reload (no stale features.saveData)
+        await desktopPage.evaluate(async () => {
+          await window.__DEBUG__.resetSave();
+          window.__DEBUG__.setFeature('pack.tropical_music_box', false);
+        });
+        await desktopPage.goto(
+          `${server.baseUrl}/Game/?saveKey=smoke_desktop&debug=1&time=day`,
+          { waitUntil: 'domcontentloaded' },
+        );
+        await waitForGameReady(desktopPage);
+        const afterResetToggle = await desktopPage.evaluate(() => ({
+          hasPackItem: Boolean(window.__GAME__.registry.getItem('tmb.tropical_music_box')),
+          packEnabled: window.__GAME__.features.isEnabled('pack.tropical_music_box'),
+        }));
+        assert.equal(afterResetToggle.hasPackItem, false, 'Feature toggle after resetSave must persist across reload');
+        assert.equal(afterResetToggle.packEnabled, false);
+
         desktopErrs.assertClean('feature toggle');
-        return 'pack cleanly unloaded and restored with dormant state intact';
+        return 'pack cleanly unloaded, restored, and toggled after resetSave';
       });
     } finally {
       await desktopCtx.close();

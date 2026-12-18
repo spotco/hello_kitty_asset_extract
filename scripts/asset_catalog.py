@@ -305,7 +305,12 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Searchable local HKIA environmental asset catalog CLI.")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
-    sub.add_parser("index", help="Build or refresh reports/env_asset_catalog.json incrementally.")
+    p_index = sub.add_parser("index", help="Build or refresh reports/env_asset_catalog.json incrementally.")
+    p_index.add_argument(
+        "--refresh",
+        action="store_true",
+        help="Rebuild/refresh reports/env_asset_catalog.json from local bundles and extracted props.",
+    )
 
     p_search = sub.add_parser("search", help="Search environmental assets by keyword, category, or tag.")
     p_search.add_argument("query", nargs="*", help="Keyword(s) to match.")
