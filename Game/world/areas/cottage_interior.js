@@ -1,4 +1,5 @@
 import * as THREE from '../../../web_character_viewer/vendor/three.module.js';
+import { AREA_MANIFESTS } from '../../content/areas_manifest.js';
 import { createHeartGeometry } from '../prop_builders.js';
 
 function createPlankFloorTexture() {
@@ -58,35 +59,7 @@ function createWallpaperTexture() {
 }
 
 export const COTTAGE_INTERIOR_AREA = {
-  id: 'cottage_interior',
-  name: "Cinnamoroll's Cottage",
-  icon: '🛋️',
-  allowFly: false,
-  outdoorLighting: false,
-  interiorPalette: {
-    sky: 0xffeef6,
-    fog: 0xffeef6,
-    sun: 0xfff3de,
-    sunInt: 1.18,
-    hemiSky: 0xfff8f2,
-    hemiInt: 1.35,
-  },
-  spawns: {
-    default: [0, 3.05, Math.PI],
-  },
-  forageSpawns: [],
-  portals: [
-    {
-      id: 'portal_exit_cottage',
-      x: 0,
-      z: 3.85,
-      radius: 1.35,
-      label: 'Step Outside to Cloudberry Cove',
-      icon: '🌿',
-      targetArea: 'cloudberry_cove',
-      targetSpawn: 'from_cottage',
-    },
-  ],
+  ...AREA_MANIFESTS.cottage_interior,
   build() {
     const root = new THREE.Group();
     const roomW = 9.4;

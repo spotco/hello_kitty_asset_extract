@@ -7,12 +7,14 @@ import { GLTFLoader } from '../../web_character_viewer/vendor/GLTFLoader.js';
  * procedural builders whenever proprietary local assets are absent.
  */
 export class AssetManager {
-  constructor() {
+  constructor({ forceProceduralFallback = false } = {}) {
     this.loader = new GLTFLoader();
     this._propTemplates = new Map();
     this._propIndex = new Map(); // slug -> metadata
     this._characterCache = new Map();
     this._proceduralFallbacks = new Map();
+    this.forceProceduralFallback = Boolean(forceProceduralFallback);
+    this.missingAssetDiagnostics = [];
   }
 
   registerProceduralFallback(propSlug, builderFn) {
@@ -20,6 +22,7 @@ export class AssetManager {
   }
 
   async loadPropsIndex() {
+    if (this.forceProceduralFallback) return;
     try {
       const resp = await fetch('/api/props');
       if (!resp.ok) return;
@@ -49,7 +52,7 @@ export class AssetManager {
    * Automatically grounds the prop so its bounding box bottom rests at local y = 0.
    */
   async createPropInstance(propSlug, { targetHeight = null, scale = 1.0 } = {}) {
-    const meta = this._propIndex.get(propSlug);
+    const meta = this.forceProceduralFallback ? null : this._propIndex.get(propSlug);
     if (meta) {
       try {
         let template = this._propTemplates.get(propSlug);
@@ -71,17 +74,24 @@ export class AssetManager {
         wrapper.userData.assetSource = 'hkia_glb';
         wrapper.userData.propSlug = propSlug;
         return wrapper;
-      } catch {
-        // Fall through cleanly to procedural fallback
+      } catch (err) {
+        this._recordMissingAsset(propSlug, `glb_load_failed:${err?.message || 'error'}`);
       }
+    } else if (!this.forceProceduralFallback) {
+      this._recordMissingAsset(propSlug, 'not_extracted_locally');
     }
 
     const fb = this._proceduralFallbacks.get(propSlug);
     const mesh = fb ? fb() : this._buildGenericFallback(propSlug);
     mesh.scale.multiplyScalar(scale);
-    mesh.userData.assetSource = 'procedural';
+    mesh.userData.assetSource = fb ? 'procedural_fallback' : 'generic_fallback';
     mesh.userData.propSlug = propSlug;
     return mesh;
+  }
+
+  _recordMissingAsset(propSlug, reason) {
+    if (this.missingAssetDiagnostics.some((d) => d.propSlug === propSlug)) return;
+    this.missingAssetDiagnostics.push({ propSlug, reason, hasProceduralFallback: this._proceduralFallbacks.has(propSlug) });
   }
 
   _normalizePropTemplate(root) {

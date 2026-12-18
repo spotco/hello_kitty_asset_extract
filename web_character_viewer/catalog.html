@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>HKIA Environmental Asset Catalog</title>
+    <link
+      rel="icon"
+      href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🏝️</text></svg>"
+    />
+    <style>
+      :root {
+        --bg: #fdf8f2;
+        --card: #ffffff;
+        --ink: #4f3a31;
+        --muted: #846a5d;
+        --border: #e9d8c4;
+        --pink: #e26a9c;
+        --mint: #2c8062;
+      }
+      * { box-sizing: border-box; }
+      body { margin: 0; font-family: 'Nunito', 'Segoe UI', system-ui, sans-serif; background: var(--bg); color: var(--ink); }
+      header {
+        position: sticky; top: 0; z-index: 5; background: rgba(253, 248, 242, 0.96);
+        backdrop-filter: blur(8px); border-bottom: 2px solid var(--border);
+        padding: 14px 20px; display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between;
+      }
+      header h1 { margin: 0; font-size: 18px; }
+      .controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+      input, select, button, a.btn {
+        font: inherit; font-size: 13px; padding: 7px 12px; border-radius: 999px;
+        border: 2px solid var(--border); background: #fff; color: var(--ink); text-decoration: none;
+      }
+      button { cursor: pointer; font-weight: 800; }
+      button.primary { background: var(--pink); color: #fff; border-color: #cb5487; }
+      .stats { padding: 10px 20px 0; font-size: 13px; color: var(--muted); font-weight: 700; }
+      .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 14px; padding: 16px 20px 32px; }
+      .card {
+        background: var(--card); border: 2px solid var(--border); border-radius: 20px; padding: 12px;
+        display: flex; flex-direction: column; gap: 8px;
+      }
+      .thumb {
+        width: 100%; aspect-ratio: 1; border-radius: 14px; background: #fbf4ec;
+        display: grid; place-items: center; overflow: hidden; font-size: 12px; color: var(--muted);
+      }
+      .thumb img { width: 100%; height: 100%; object-fit: cover; }
+      .meta { font-size: 12px; color: var(--muted); }
+      .tags { display: flex; flex-wrap: wrap; gap: 4px; }
+      .tag { font-size: 10.5px; font-weight: 800; padding: 2px 7px; border-radius: 999px; background: #f6ede2; }
+      .tag.glb { background: #dff5eb; color: var(--mint); }
+      .row { display: flex; justify-content: space-between; align-items: center; gap: 6px; margin-top: auto; }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>🌿 HKIA Local Environmental Asset Catalog</h1>
+      <div class="controls">
+        <input id="q" type="search" placeholder="Search furniture, tree, lamp, musicbox…" />
+        <select id="cat">
+          <option value="">All Categories</option>
+          <option value="furniture">Furniture</option>
+          <option value="vegetation">Vegetation</option>
+          <option value="structure">Structure</option>
+          <option value="pickup">Pickup</option>
+          <option value="decor">Decor</option>
+          <option value="scenery">Scenery</option>
+        </select>
+        <label style="font-size:13px;font-weight:700;"><input id="extOnly" type="checkbox" /> Extracted only</label>
+        <a class="btn" href="/Game/">🏡 Play Game</a>
+        <a class="btn" href="/web_character_viewer/">✨ Character Viewer</a>
+      </div>
+    </header>
+    <div id="stats" class="stats">Loading catalog…</div>
+    <main id="grid" class="grid"></main>
+    <script type="module">
+      const qEl = document.getElementById('q');
+      const catEl = document.getElementById('cat');
+      const extEl = document.getElementById('extOnly');
+      const statsEl = document.getElementById('stats');
+      const gridEl = document.getElementById('grid');
+
+      async function refresh() {
+        const qs = new URLSearchParams({
+          q: qEl.value.trim(),
+          category: catEl.value,
+          extracted: extEl.checked ? '1' : '0',
+          limit: '80',
+        });
+        const resp = await fetch(`/api/catalog?${qs}`);
+        const data = await resp.json();
+        statsEl.textContent = `${data.totalAssets} indexed local assets · ${data.extractedCount} extracted · showing ${data.count}`;
+        gridEl.innerHTML = '';
+        for (const a of data.assets || []) {
+          const card = document.createElement('div');
+          card.className = 'card';
+          const dims = a.dimensions ? `${a.dimensions.width}×${a.dimensions.height}×${a.dimensions.depth}m` : 'Not extracted';
+          card.innerHTML = `
+            <div class="thumb">${a.thumb ? `<img src="${a.thumb}" alt="${a.label}" loading="lazy" />` : `<span>${a.extracted ? 'GLB ready (run thumb renderer)' : a.bundle}</span>`}</div>
+            <strong>${a.label}</strong>
+            <div class="meta"><code>${a.id}</code> · ${dims}</div>
+            <div class="tags">
+              <span class="tag ${a.extracted ? 'glb' : ''}">${a.extracted ? 'GLB Ready' : a.category}</span>
+              ${(a.tags || []).slice(0, 4).map((t) => `<span class="tag">${t}</span>`).join('')}
+            </div>
+            <div class="row">
+              <span class="meta">${a.triangleCount ? `${a.triangleCount} tris` : a.bundle}</span>
+              <button type="button" class="${a.extracted ? '' : 'primary'}">${a.extracted ? 'Re-extract' : 'Extract GLB'}</button>
+            </div>
+          `;
+          const btn = card.querySelector('button');
+          btn.addEventListener('click', async () => {
+            btn.disabled = true;
+            btn.textContent = 'Extracting…';
+            await fetch(`/api/extract_prop?target=${encodeURIComponent(a.id)}`, { method: 'POST' });
+            await refresh();
+          });
+          gridEl.append(card);
+        }
+      }
+
+      qEl.addEventListener('input', refresh);
+      catEl.addEventListener('change', refresh);
+      extEl.addEventListener('change', refresh);
+      refresh();
+    </script>
+  </body>
+</html>

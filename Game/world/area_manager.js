@@ -7,7 +7,7 @@ import { NpcActor } from './character.js';
  * portals, and persistent placed HKIA/procedural decorations, and manages scene lighting.
  */
 export class AreaManager {
-  constructor({ scene, registry, assets, gameState, clock, events, sound, shadowTex, notify }) {
+  constructor({ scene, registry, assets, gameState, clock, events, sound, shadowTex, notify, areaHooks = [] }) {
     this.scene = scene;
     this.registry = registry;
     this.assets = assets;
@@ -17,6 +17,7 @@ export class AreaManager {
     this.sound = sound;
     this.shadowTex = shadowTex;
     this.notify = notify;
+    this.areaHooks = areaHooks;
 
     this.currentAreaDef = null;
     this.currentEnv = null;
@@ -138,6 +139,20 @@ export class AreaManager {
       await this._spawnPlacedProp(entry);
     }
 
+    // Run optional feature-pack area hooks (e.g. Tropical Music Box shrine)
+    for (const hook of this.areaHooks) {
+      if (hook.areaId !== areaId || typeof hook.mount !== 'function') continue;
+      await hook.mount({
+        areaId,
+        areaContainer: this.areaContainer,
+        assets: this.assets,
+        events: this.events,
+        getGroundHeight: (x, z) => this.currentEnv.getGroundHeight(x, z),
+        addInteractable: (inter) => this.dynamicInteractables.push(inter),
+        addCollider: (col) => this.currentEnv.colliders.push(col),
+      });
+    }
+
     // Position player at requested spawn (or restored saved coordinates)
     if (player) {
       const sp = customPos || def.spawns[spawnId] || def.spawns.default || [0, 0, 0];
@@ -187,9 +202,14 @@ export class AreaManager {
   }
 
   refreshNpcQuestBeacons() {
+    const allQuests = this.registry.getAllQuests();
     for (const actor of this.npcs) {
       let indicator = null;
-      for (const qid of actor.def.questIds || []) {
+      const qids = new Set(actor.def.questIds || []);
+      for (const q of allQuests) {
+        if (q.giverNpcId === actor.def.id) qids.add(q.id);
+      }
+      for (const qid of qids) {
         const st = this.state.getQuestStatus(qid);
         if (st === 'ready') {
           indicator = 'ready';

@@ -808,4 +808,95 @@ export function registerProceduralPropFallbacks(assets) {
     g.add(rug);
     return g;
   });
+
+  assets.registerProceduralFallback('dreamy_bed', () => {
+    const g = new THREE.Group();
+    const frame = new THREE.Mesh(
+      new THREE.BoxGeometry(1.5, 0.36, 2.2),
+      new THREE.MeshStandardMaterial({ color: 0xb59ef4, roughness: 0.72 }),
+    );
+    frame.position.y = 0.24;
+    frame.castShadow = true;
+    g.add(frame);
+    const quilt = new THREE.Mesh(
+      new THREE.BoxGeometry(1.42, 0.22, 1.65),
+      new THREE.MeshStandardMaterial({ color: 0x8dbdff, roughness: 0.85 }),
+    );
+    quilt.position.set(0, 0.48, 0.22);
+    g.add(quilt);
+    const pillow = new THREE.Mesh(
+      new THREE.BoxGeometry(0.96, 0.2, 0.45),
+      new THREE.MeshStandardMaterial({ color: 0xfff3fb, roughness: 0.85 }),
+    );
+    pillow.position.set(0, 0.54, -0.72);
+    g.add(pillow);
+    const head = new THREE.Mesh(
+      new THREE.BoxGeometry(1.56, 0.96, 0.16),
+      new THREE.MeshStandardMaterial({ color: 0xffc2e2, roughness: 0.7 }),
+    );
+    head.position.set(0, 0.66, -1.06);
+    head.castShadow = true;
+    g.add(head);
+    return g;
+  });
+
+  assets.registerProceduralFallback('cottage_fireplace', () => {
+    const g = new THREE.Group();
+    const body = new THREE.Mesh(
+      new THREE.BoxGeometry(1.6, 1.45, 0.78),
+      new THREE.MeshStandardMaterial({ color: 0xdec2a7, roughness: 0.88 }),
+    );
+    body.position.y = 0.725;
+    body.castShadow = true;
+    g.add(body);
+    const hearth = new THREE.Mesh(
+      new THREE.BoxGeometry(0.8, 0.68, 0.16),
+      new THREE.MeshStandardMaterial({ color: 0xffa652, emissive: 0xff7b29, emissiveIntensity: 0.55 }),
+    );
+    hearth.position.set(0, 0.38, 0.35);
+    g.add(hearth);
+    const mantel = new THREE.Mesh(
+      new THREE.BoxGeometry(1.76, 0.16, 0.92),
+      new THREE.MeshStandardMaterial({ color: 0xf4eee6, roughness: 0.8 }),
+    );
+    mantel.position.y = 1.48;
+    g.add(mantel);
+    return g;
+  });
+
+  assets.registerProceduralFallback('dreamy_lamb', () => {
+    const g = new THREE.Group();
+    const wool = new THREE.Mesh(
+      new THREE.SphereGeometry(0.36, 14, 12),
+      new THREE.MeshStandardMaterial({ color: 0xd9c2ff, roughness: 0.9 }),
+    );
+    wool.position.y = 0.36;
+    wool.castShadow = true;
+    g.add(wool);
+    const head = new THREE.Mesh(
+      new THREE.SphereGeometry(0.18, 12, 10),
+      new THREE.MeshStandardMaterial({ color: 0xfff5ec, roughness: 0.8 }),
+    );
+    head.position.set(0, 0.44, 0.3);
+    g.add(head);
+    return g;
+  });
+
+  assets.registerProceduralFallback('cinnamoroll_lamptable', () => {
+    const g = new THREE.Group();
+    const base = new THREE.Mesh(
+      new THREE.SphereGeometry(0.36, 14, 12),
+      new THREE.MeshStandardMaterial({ color: 0xffc6df, roughness: 0.7 }),
+    );
+    base.position.y = 0.36;
+    base.castShadow = true;
+    g.add(base);
+    const cap = new THREE.Mesh(
+      new THREE.ConeGeometry(0.26, 0.38, 12),
+      new THREE.MeshStandardMaterial({ color: 0xbfe9ff, emissive: 0x9bd7ff, emissiveIntensity: 0.25 }),
+    );
+    cap.position.y = 0.86;
+    g.add(cap);
+    return g;
+  });
 }
