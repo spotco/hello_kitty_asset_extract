@@ -653,6 +653,22 @@ export function buildFloatingPetals(parent, count = 38, radius = 14) {
 }
 
 /**
+ * Place an extracted HKIA GLB prop (with procedural fallback) into an area root.
+ * Grounds the prop at getGroundHeight(x, z), optionally auto-scales to targetHeight,
+ * and registers a circular collider when colliderR is given. Returns the visual
+ * group (or null when no AssetManager is available).
+ */
+export async function placeGlbProp(assets, root, colliders, slug, x, z, { getGroundHeight, targetHeight = null, scale = 1.0, rotY = 0, colliderR = null } = {}) {
+  if (!assets) return null;
+  const visual = await assets.createPropInstance(slug, { targetHeight, scale });
+  visual.position.set(x, getGroundHeight(x, z), z);
+  visual.rotation.y = rotY;
+  root.add(visual);
+  if (colliderR) colliders.push({ x, z, r: colliderR });
+  return visual;
+}
+
+/**
  * Register procedural fallbacks for EVERY collectible & placeable prop in AssetManager.
  * If local HKIA extracted GLBs exist under `/extracted/props/`, those load automatically;
  * otherwise these cute procedural models render cleanly with zero errors!
@@ -879,6 +895,147 @@ export function registerProceduralPropFallbacks(assets) {
     );
     head.position.set(0, 0.44, 0.3);
     g.add(head);
+    return g;
+  });
+
+  // --- Extracted scenery fallbacks (GLB-first; these render when ?fallback=1) ---
+  assets.registerProceduralFallback('gm_tree_palm_m_alive', () => buildPalmTree(1.0, null).group);
+  assets.registerProceduralFallback('gm_tree_palm_l_alive', () => buildPalmTree(1.35, null).group);
+  assets.registerProceduralFallback('cherrytree_adult', () => buildStylizedTree('pink', 1.1, null).group);
+  assets.registerProceduralFallback('appletree_adult', () => buildStylizedTree('green', 1.1, null).group);
+  assets.registerProceduralFallback('gm_tree_large', () => buildStylizedTree('green', 1.0, null).group);
+  assets.registerProceduralFallback('gm_tree_cherryblossom_dry', () => buildStylizedTree('pink', 1.0, null).group);
+  assets.registerProceduralFallback('decor_cloud_tree_pink', () => buildStylizedTree('pink', 0.85, null).group);
+  assets.registerProceduralFallback('decor_cloud_tree_aqua', () => buildStylizedTree('green', 0.85, null).group);
+  assets.registerProceduralFallback('bb_foliage_bush_var01', () => {
+    const g = new THREE.Group();
+    const bush = new THREE.Mesh(
+      new THREE.SphereGeometry(0.85, 12, 10),
+      new THREE.MeshStandardMaterial({ color: 0x6fd07c, roughness: 0.85 }),
+    );
+    bush.position.y = 0.55;
+    bush.scale.set(1.25, 0.85, 1.05);
+    bush.castShadow = true;
+    g.add(bush);
+    return g;
+  });
+  assets.registerProceduralFallback('bb_foliage_rockmid_01', () => {
+    const rock = new THREE.Mesh(
+      new THREE.DodecahedronGeometry(1.1, 1),
+      new THREE.MeshStandardMaterial({ color: 0xd9d2cc, roughness: 0.9 }),
+    );
+    rock.position.y = 0.45;
+    rock.scale.set(1.25, 0.7, 1.0);
+    rock.castShadow = true;
+    return rock;
+  });
+  assets.registerProceduralFallback('bb_entrance_arch', () => {
+    const g = new THREE.Group();
+    const mat = new THREE.MeshStandardMaterial({ color: 0xfff5e4, roughness: 0.8 });
+    for (const sx of [-1.45, 1.45]) {
+      const post = new THREE.Mesh(new THREE.BoxGeometry(0.28, 1.3, 0.28), mat);
+      post.position.set(sx, 0.65, 0);
+      post.castShadow = true;
+      g.add(post);
+    }
+    const beam = new THREE.Mesh(new THREE.BoxGeometry(3.2, 0.28, 0.28), mat);
+    beam.position.y = 1.42;
+    beam.castShadow = true;
+    g.add(beam);
+    return g;
+  });
+  assets.registerProceduralFallback('bb_fenceironlong', () => buildPicketFence(3.0));
+  assets.registerProceduralFallback('decor_teagarden_stonefence_module', () => buildPicketFence(1.23));
+  assets.registerProceduralFallback('decor_teagarden_stonebridge', () => {
+    const g = new THREE.Group();
+    const deck = new THREE.Mesh(
+      new THREE.BoxGeometry(3.0, 0.18, 2.7),
+      new THREE.MeshStandardMaterial({ color: 0xd9c9a8, roughness: 0.9 }),
+    );
+    deck.position.y = 0.55;
+    deck.castShadow = true;
+    g.add(deck);
+    for (const sx of [-1.35, 1.35]) {
+      const rail = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.7, 2.7), deck.material);
+      rail.position.set(sx, 0.95, 0);
+      rail.castShadow = true;
+      g.add(rail);
+    }
+    return g;
+  });
+  assets.registerProceduralFallback('decor_ccourt_bench', () => {
+    const g = new THREE.Group();
+    const wood = new THREE.MeshStandardMaterial({ color: 0xd7a474, roughness: 0.82 });
+    const seat = new THREE.Mesh(new THREE.BoxGeometry(2.0, 0.12, 0.9), wood);
+    seat.position.y = 0.5;
+    seat.castShadow = true;
+    g.add(seat);
+    const back = new THREE.Mesh(new THREE.BoxGeometry(2.0, 0.55, 0.1), wood);
+    back.position.set(0, 0.85, -0.4);
+    back.castShadow = true;
+    g.add(back);
+    return g;
+  });
+  assets.registerProceduralFallback('decor_teagarden_swingingbench', () => {
+    const g = new THREE.Group();
+    const wood = new THREE.MeshStandardMaterial({ color: 0xd7a474, roughness: 0.82 });
+    const seat = new THREE.Mesh(new THREE.BoxGeometry(2.17, 0.12, 1.0), wood);
+    seat.position.y = 0.55;
+    seat.castShadow = true;
+    g.add(seat);
+    for (const sx of [-1.0, 1.0]) {
+      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.07, 2.4, 10), wood);
+      post.position.set(sx, 1.2, 0);
+      post.castShadow = true;
+      g.add(post);
+    }
+    return g;
+  });
+  assets.registerProceduralFallback('flower_daisy_bloom', () => {
+    const g = new THREE.Group();
+    const stem = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.02, 0.025, 0.5, 6),
+      new THREE.MeshStandardMaterial({ color: 0x67c46a, roughness: 0.85 }),
+    );
+    stem.position.y = 0.25;
+    g.add(stem);
+    const head = new THREE.Mesh(
+      new THREE.SphereGeometry(0.22, 10, 8),
+      new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.7 }),
+    );
+    head.position.y = 0.55;
+    head.scale.set(1.4, 0.5, 1.4);
+    g.add(head);
+    return g;
+  });
+  assets.registerProceduralFallback('bb_lantern_visual', () => {
+    const g = new THREE.Group();
+    const pole = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.07, 0.1, 3.2, 10),
+      new THREE.MeshStandardMaterial({ color: 0x8a6a4f, roughness: 0.85 }),
+    );
+    pole.position.y = 1.6;
+    pole.castShadow = true;
+    g.add(pole);
+    const lamp = new THREE.Mesh(
+      new THREE.SphereGeometry(0.32, 12, 10),
+      new THREE.MeshStandardMaterial({ color: 0xffe4a8, emissive: 0xffd275, emissiveIntensity: 0.5, roughness: 0.4 }),
+    );
+    lamp.position.y = 3.35;
+    g.add(lamp);
+    return g;
+  });
+  assets.registerProceduralFallback('bb_dock_walkwaywood_var01', () => buildWoodenPier(0, 3.6));
+  assets.registerProceduralFallback('ct_dock', () => buildWoodenPier(0, 6.5));
+  assets.registerProceduralFallback('gm_bridge_new', () => {
+    const g = new THREE.Group();
+    const deck = new THREE.Mesh(
+      new THREE.BoxGeometry(9.0, 0.3, 3.0),
+      new THREE.MeshStandardMaterial({ color: 0xd9a878, roughness: 0.85 }),
+    );
+    deck.position.y = 0.15;
+    deck.castShadow = true;
+    g.add(deck);
     return g;
   });
 

@@ -7,6 +7,7 @@ import {
   buildStylizedTree,
   buildWoodenPier,
   createWaterTexture,
+  placeGlbProp,
 } from '../prop_builders.js';
 
 const BEACH_RADIUS = 16.5;
@@ -70,7 +71,7 @@ function createBeachTexture() {
 
 export const STARLIGHT_BEACH_AREA = {
   ...AREA_MANIFESTS.starlight_beach,
-  build({ shadowTex }) {
+  async build({ shadowTex, assets }) {
     const root = new THREE.Group();
     const colliders = [];
     const swayingTrees = [];
@@ -201,6 +202,31 @@ export const STARLIGHT_BEACH_AREA = {
     });
 
     const sparkles = buildFloatingPetals(root, 26, 12.5);
+
+    // --- Extracted HKIA GLB scenery (GLB-first, procedural fallback via AssetManager) ---
+    // Real palms replace the procedural ring at the same spots.
+    await placeGlbProp(assets, root, colliders, 'gm_tree_palm_m_alive', -6.5, -5.8, { getGroundHeight, targetHeight: 5.1, rotY: 0.4, colliderR: 0.9 });
+    await placeGlbProp(assets, root, colliders, 'gm_tree_palm_m_alive', 6.4, -6.2, { getGroundHeight, targetHeight: 5.1, rotY: 1.3, colliderR: 0.9 });
+    await placeGlbProp(assets, root, colliders, 'gm_tree_palm_l_alive', -8.4, 1.4, { getGroundHeight, targetHeight: 8.1, rotY: 2.1, colliderR: 1.1 });
+    await placeGlbProp(assets, root, colliders, 'gm_tree_palm_l_alive', 8.2, 1.8, { getGroundHeight, targetHeight: 8.1, rotY: 2.9, colliderR: 1.1 });
+    await placeGlbProp(assets, root, colliders, 'gm_tree_palm_m_alive', -5.8, 8.2, { getGroundHeight, targetHeight: 5.1, rotY: 0.8, colliderR: 0.9 });
+    await placeGlbProp(assets, root, colliders, 'gm_tree_palm_m_alive', 6.1, 7.8, { getGroundHeight, targetHeight: 5.1, rotY: 1.9, colliderR: 0.9 });
+    // Cloud trees, stone bridge over the tidal flat, dock walkway, lanterns & benches.
+    await placeGlbProp(assets, root, colliders, 'decor_cloud_tree_pink', -4.2, -7.8, { getGroundHeight, targetHeight: 2.5, rotY: 0.5, colliderR: 0.7 });
+    await placeGlbProp(assets, root, colliders, 'decor_cloud_tree_aqua', 4.6, -7.6, { getGroundHeight, targetHeight: 2.5, rotY: 2.2, colliderR: 0.7 });
+    await placeGlbProp(assets, root, colliders, 'decor_teagarden_stonebridge', 0, 4.6, { getGroundHeight, targetHeight: 1.39, rotY: 0.15, colliderR: 1.2 });
+    await placeGlbProp(assets, root, colliders, 'bb_dock_walkwaywood_var01', 0, -9.4, { getGroundHeight, targetHeight: 0.42, rotY: 0, colliderR: 1.2 });
+    await placeGlbProp(assets, root, colliders, 'bb_lantern_visual', -2.4, -3.2, { getGroundHeight, targetHeight: 3.6, rotY: 0.4, colliderR: 0.4 });
+    await placeGlbProp(assets, root, colliders, 'bb_lantern_visual', 2.4, -3.2, { getGroundHeight, targetHeight: 3.6, rotY: -0.4, colliderR: 0.4 });
+    await placeGlbProp(assets, root, colliders, 'decor_ccourt_bench', -3.4, 0.4, { getGroundHeight, targetHeight: 1.36, rotY: 0.4, colliderR: 0.9 });
+    await placeGlbProp(assets, root, colliders, 'decor_ccourt_bench', 3.4, 0.4, { getGroundHeight, targetHeight: 1.36, rotY: -0.4, colliderR: 0.9 });
+    await placeGlbProp(assets, root, colliders, 'decor_teagarden_swingingbench', 0, 8.6, { getGroundHeight, targetHeight: 2.4, rotY: Math.PI, colliderR: 1.0 });
+    await placeGlbProp(assets, root, colliders, 'bb_foliage_bush_var01', -9.2, -3.4, { getGroundHeight, targetHeight: 0.77, rotY: 1.1, colliderR: 1.0 });
+    await placeGlbProp(assets, root, colliders, 'bb_foliage_bush_var01', 9.4, -1.7, { getGroundHeight, targetHeight: 0.77, rotY: 2.5, colliderR: 1.0 });
+    await placeGlbProp(assets, root, colliders, 'bb_foliage_rockmid_01', 8.8, -2.5, { getGroundHeight, targetHeight: 1.6, rotY: 0.7, colliderR: 1.8 });
+    await placeGlbProp(assets, root, colliders, 'flower_daisy_bloom', -5.4, 3.2, { getGroundHeight, targetHeight: 0.78, rotY: 0.3 });
+    await placeGlbProp(assets, root, colliders, 'flower_daisy_bloom', 5.8, 2.8, { getGroundHeight, targetHeight: 0.78, rotY: 1.4 });
+    await placeGlbProp(assets, root, colliders, 'flower_daisy_bloom', 0.4, 7.4, { getGroundHeight, targetHeight: 0.78, rotY: 2.2 });
 
     return {
       root,

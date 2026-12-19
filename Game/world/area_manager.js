@@ -81,7 +81,7 @@ export class AreaManager {
     this._clearCurrentArea();
 
     this.currentAreaDef = def;
-    this.currentEnv = def.build({ shadowTex: this.shadowTex, notify: this.notify, assets: this.assets });
+    this.currentEnv = await def.build({ shadowTex: this.shadowTex, notify: this.notify, assets: this.assets });
     this.areaContainer.add(this.currentEnv.root);
 
     // Register area's static extra interactables (like mailbox)

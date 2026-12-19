@@ -656,6 +656,8 @@ async function init() {
       extractedPropsLoaded: assets._propIndex.size,
       fallbackMode: Boolean(assets.forceProceduralFallback),
       missingAssets: assets.missingAssetDiagnostics.slice(),
+      glbSceneryLoaded: assets._propTemplates.size,
+      glbScenerySlugs: [...assets._propTemplates.keys()],
       features: features.listPacks(),
       debugEnabled: debugMode,
       nearestPrompt: interactions.activeTarget?.label || null,

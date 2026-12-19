@@ -11,6 +11,7 @@ import {
   buildStylizedTree,
   buildWoodenPier,
   createWaterTexture,
+  placeGlbProp,
 } from '../prop_builders.js';
 
 const ISLAND_RADIUS = 17.5;
@@ -176,7 +177,7 @@ function createIslandGroundTexture() {
 
 export const CLOUDBERRY_COVE_AREA = {
   ...AREA_MANIFESTS.cloudberry_cove,
-  build({ shadowTex, notify }) {
+  async build({ shadowTex, notify, assets }) {
     const root = new THREE.Group();
     const colliders = [];
     const extraInteractables = [];
@@ -382,6 +383,36 @@ export const CLOUDBERRY_COVE_AREA = {
     }
 
     const petals = buildFloatingPetals(root, 36, 13.5);
+
+    // --- Extracted HKIA GLB scenery (GLB-first, procedural fallback via AssetManager) ---
+    // Real trees replace the stylized ring at the same spots where possible.
+    await placeGlbProp(assets, root, colliders, 'cherrytree_adult', -5.9, -6.2, { getGroundHeight, targetHeight: 3.5, rotY: 0.4, colliderR: 0.9 });
+    await placeGlbProp(assets, root, colliders, 'appletree_adult', 6.4, -5.6, { getGroundHeight, targetHeight: 3.5, rotY: 1.2, colliderR: 0.9 });
+    await placeGlbProp(assets, root, colliders, 'gm_tree_large', -8.0, -3.1, { getGroundHeight, targetHeight: 3.3, rotY: 2.1, colliderR: 0.8 });
+    await placeGlbProp(assets, root, colliders, 'gm_tree_cherryblossom_dry', 8.2, 3.6, { getGroundHeight, targetHeight: 3.1, rotY: 0.9, colliderR: 0.8 });
+    await placeGlbProp(assets, root, colliders, 'decor_cloud_tree_pink', -7.2, 8.8, { getGroundHeight, targetHeight: 2.5, rotY: 1.7, colliderR: 0.7 });
+    await placeGlbProp(assets, root, colliders, 'decor_cloud_tree_aqua', 6.8, 8.8, { getGroundHeight, targetHeight: 2.5, rotY: 2.6, colliderR: 0.7 });
+    // Foliage, rocks, fences & lanterns around the plaza / paths.
+    await placeGlbProp(assets, root, colliders, 'bb_foliage_bush_var01', -6.2, -2.6, { getGroundHeight, targetHeight: 0.77, rotY: 0.3, colliderR: 1.0 });
+    await placeGlbProp(assets, root, colliders, 'bb_foliage_bush_var01', 6.5, 2.2, { getGroundHeight, targetHeight: 0.77, rotY: 1.9, colliderR: 1.0 });
+    await placeGlbProp(assets, root, colliders, 'bb_foliage_rockmid_01', -9.4, 3.2, { getGroundHeight, targetHeight: 1.6, rotY: 0.5, colliderR: 1.8 });
+    await placeGlbProp(assets, root, colliders, 'bb_foliage_rockmid_01', 9.2, -1.8, { getGroundHeight, targetHeight: 1.6, rotY: 2.4, colliderR: 1.8 });
+    await placeGlbProp(assets, root, colliders, 'bb_fenceironlong', -4.3, -3.7, { getGroundHeight, targetHeight: 1.25, rotY: Math.PI / 2, colliderR: 1.1 });
+    await placeGlbProp(assets, root, colliders, 'bb_fenceironlong', 4.1, -3.7, { getGroundHeight, targetHeight: 1.25, rotY: Math.PI / 2, colliderR: 1.1 });
+    await placeGlbProp(assets, root, colliders, 'decor_teagarden_stonefence_module', -3.4, -3.5, { getGroundHeight, targetHeight: 0.96, rotY: 0.2, colliderR: 0.5 });
+    await placeGlbProp(assets, root, colliders, 'decor_teagarden_stonefence_module', 3.1, -3.5, { getGroundHeight, targetHeight: 0.96, rotY: -0.15, colliderR: 0.5 });
+    await placeGlbProp(assets, root, colliders, 'bb_lantern_visual', -2.6, -1.6, { getGroundHeight, targetHeight: 3.6, rotY: 0.6, colliderR: 0.4 });
+    await placeGlbProp(assets, root, colliders, 'bb_lantern_visual', 2.6, -1.6, { getGroundHeight, targetHeight: 3.6, rotY: -0.6, colliderR: 0.4 });
+    await placeGlbProp(assets, root, colliders, 'bb_lantern_visual', 0, 9.6, { getGroundHeight, targetHeight: 3.6, rotY: Math.PI, colliderR: 0.4 });
+    // Entrance arch over the main path, benches by the plaza, daisies in the meadow.
+    await placeGlbProp(assets, root, colliders, 'bb_entrance_arch', 0, 2.2, { getGroundHeight, targetHeight: 1.3, rotY: 0, colliderR: 0.5 });
+    await placeGlbProp(assets, root, colliders, 'decor_ccourt_bench', -3.2, 0.6, { getGroundHeight, targetHeight: 1.36, rotY: 0.5, colliderR: 0.9 });
+    await placeGlbProp(assets, root, colliders, 'decor_ccourt_bench', 3.2, 0.6, { getGroundHeight, targetHeight: 1.36, rotY: -0.5, colliderR: 0.9 });
+    await placeGlbProp(assets, root, colliders, 'decor_teagarden_swingingbench', -7.2, 6.6, { getGroundHeight, targetHeight: 2.4, rotY: 0.3, colliderR: 1.0 });
+    await placeGlbProp(assets, root, colliders, 'flower_daisy_bloom', -4.4, 7.4, { getGroundHeight, targetHeight: 0.78, rotY: 0.2 });
+    await placeGlbProp(assets, root, colliders, 'flower_daisy_bloom', 5.6, 5.8, { getGroundHeight, targetHeight: 0.78, rotY: 1.1 });
+    await placeGlbProp(assets, root, colliders, 'flower_daisy_bloom', -3.8, -1.1, { getGroundHeight, targetHeight: 0.78, rotY: 2.0 });
+    await placeGlbProp(assets, root, colliders, 'flower_daisy_bloom', 5.5, -3.2, { getGroundHeight, targetHeight: 0.78, rotY: 2.8 });
 
     return {
       root,
