@@ -320,6 +320,87 @@ async function main() {
     }
 
     // -------------------------------------------------------------------------
+    // 3b. Lantern Sky Festival pack: plaza mounts, activity runs, quest completes
+    // -------------------------------------------------------------------------
+    await runCase('Desktop: Lantern Sky Festival pack mounts plaza, runs activity, completes quest', async () => {
+      const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+      const page = await ctx.newPage();
+      const errs = attachErrorCollectors(page);
+      try {
+        await page.goto(
+          `${server.baseUrl}/Game/?saveKey=smoke_lantern&fresh=1&debug=1&time=day`,
+          { waitUntil: 'domcontentloaded' },
+        );
+        await waitForGameReady(page);
+
+        const packCheck = await page.evaluate(() => ({
+          hasItem: Boolean(window.__GAME__.registry.getItem('lf.lucky_pillow')),
+          hasQuest: Boolean(window.__GAME__.registry.getQuest('lf.lantern_sky_festival')),
+          hasActivity: Boolean(window.__GAME__.registry.getActivity('lf.lantern_sky_festival')),
+        }));
+        assert.equal(packCheck.hasItem, true, 'Lantern pack item must register');
+        assert.equal(packCheck.hasQuest, true, 'Lantern pack quest must register');
+        assert.equal(packCheck.hasActivity, true, 'Lantern pack activity must register');
+
+        await page.evaluate(() => window.__DEBUG__.teleport('starlight_beach'));
+        await page.waitForTimeout(300);
+        const shrine = await page.evaluate(() =>
+          window.__GAME__.areaManager.dynamicInteractables.find((x) => x.id === 'lf_festival_shrine'),
+        );
+        assert.ok(shrine, 'Festival shrine interactable must mount on Starlight Beach');
+
+        await page.evaluate(() => window.__DEBUG__.startActivity('lf.lantern_sky_festival'));
+        await page.waitForSelector('#activityHud:not([hidden])');
+        await page.waitForFunction(
+          () => window.__GAME__.activities.current?.getSimState?.().active.length > 0,
+          null,
+          { timeout: 10000 },
+        );
+        const sim = await page.evaluate(() => window.__GAME__.activities.current.getSimState());
+        assert.ok(sim.active.length >= 1, 'Lanterns should be rising during the festival');
+        assert.ok(sim.timeLeft > 0 && sim.timeLeft <= 45, `Festival timer should be running, got ${sim.timeLeft}`);
+
+        // Catch the first lantern by teleporting under it at catch height.
+        await page.evaluate(() => {
+          const lantern = window.__GAME__.activities.current.getSimState().active[0];
+          window.__DEBUG__.teleport('starlight_beach', lantern.x, lantern.z);
+        });
+        await page.waitForFunction(
+          () => window.__GAME__.activities.current?.getSimState?.().caught >= 1,
+          null,
+          { timeout: 10000 },
+        );
+        const caught = await page.evaluate(() => window.__GAME__.activities.current.getSimState());
+        assert.ok(caught.caught >= 1, 'Teleporting under a lantern should catch it');
+        assert.ok(caught.score >= 1, 'Catching a lantern should score');
+
+        await page.click('#btnActivityCancel');
+        await page.waitForFunction(() => document.getElementById('activityHud').hidden === true);
+
+        // Quest completes from a recorded score and awards the festival treasures.
+        await page.evaluate(() => {
+          window.__GAME__.state.startQuest('lf.lantern_sky_festival');
+          window.__GAME__.state.recordActivityScore('lf.lantern_sky_festival', 6);
+        });
+        const questResult = await page.evaluate(() => window.__GAME__.state.completeQuest('lf.lantern_sky_festival'));
+        assert.equal(questResult.ok, true, 'Lantern quest should complete at score 6');
+        const rewards = await page.evaluate(() => ({
+          pillow: window.__GAME__.state.getItemCount('lf.lucky_pillow'),
+          chest: window.__GAME__.state.getItemCount('lf.lantern_chest'),
+          outfit: window.__GAME__.state.data.player.unlockedOutfits.includes('friendshipfestival_50s'),
+        }));
+        assert.equal(rewards.pillow, 1, 'Quest should award the Lucky Pillow');
+        assert.equal(rewards.chest, 1, 'Quest should award the Lantern Chest');
+        assert.equal(rewards.outfit, true, 'Quest should unlock the Friendship Festival outfit');
+
+        errs.assertClean('lantern festival pack');
+        return `lanterns=${sim.active.length}, caught=${caught.caught}, score=${caught.score}`;
+      } finally {
+        await ctx.close();
+      }
+    });
+
+    // -------------------------------------------------------------------------
     // 4. Procedural Fallback Path (?fallback=1 — zero local props required)
     // -------------------------------------------------------------------------
     await runCase('Desktop: procedural fallback path (?fallback=1) works across all 3 areas', async () => {

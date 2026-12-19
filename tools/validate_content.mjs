@@ -11,8 +11,9 @@ import { NPCS } from '../Game/content/npcs.js';
 import { QUESTS } from '../Game/content/quests.js';
 import { ALL_AREA_MANIFESTS } from '../Game/content/areas_manifest.js';
 import { createTropicalMusicBoxPack, TROPICAL_MUSIC_BOX_PACK_ID } from '../Game/content/packs/tropical_music_box.js';
+import { createLanternFestivalPack, LANTERN_FESTIVAL_PACK_ID } from '../Game/content/packs/lantern_festival.js';
 
-function buildRegistry({ enableSamplePack = true } = {}) {
+function buildRegistry({ enableSamplePack = true, enableLanternFestival = true } = {}) {
   const registry = new ContentRegistry();
   registry.registerItems(ITEMS);
   registry.registerNpcs(NPCS);
@@ -22,15 +23,19 @@ function buildRegistry({ enableSamplePack = true } = {}) {
   registry.registerActivity({ id: 'star_catch', title: 'Cloud Star Catch' });
 
   const features = new FeatureManager({
-    urlOverrides: new Map([[TROPICAL_MUSIC_BOX_PACK_ID, enableSamplePack]]),
+    urlOverrides: new Map([
+      [TROPICAL_MUSIC_BOX_PACK_ID, enableSamplePack],
+      [LANTERN_FESTIVAL_PACK_ID, enableLanternFestival],
+    ]),
   });
   features.registerPack(createTropicalMusicBoxPack());
+  features.registerPack(createLanternFestivalPack());
   features.applyEnabledPacks({ registry });
   return registry;
 }
 
-const fullResult = validateRegistry(buildRegistry({ enableSamplePack: true }));
-const coreOnlyResult = validateRegistry(buildRegistry({ enableSamplePack: false }));
+const fullResult = validateRegistry(buildRegistry({ enableSamplePack: true, enableLanternFestival: true }));
+const coreOnlyResult = validateRegistry(buildRegistry({ enableSamplePack: false, enableLanternFestival: false }));
 
 console.log('=== Content Validation (All Packs Enabled) ===');
 console.log('Summary:', JSON.stringify(fullResult.summary));
