@@ -35,6 +35,8 @@ export class DebugTools {
     travelToArea,
     equipOutfitById,
     resetToFresh,
+    replaceActiveSave = null,
+    snapCameraToPlayer = null,
   }) {
     this.ctx = {
       registry,
@@ -54,6 +56,8 @@ export class DebugTools {
       travelToArea,
       equipOutfitById,
       resetToFresh,
+      replaceActiveSave,
+      snapCameraToPlayer,
     };
     this.logs = [];
     this.panelEl = null;
@@ -94,8 +98,15 @@ export class DebugTools {
         if (areaId && areaId !== c.areaManager.currentAreaDef?.id) {
           await c.travelToArea(areaId, { customPos, fade: false });
         } else if (customPos && c.areaManager.currentEnv) {
-          const gy = c.areaManager.currentEnv.getGroundHeight(x, z);
+          const gy = c.areaManager.currentEnv.getGroundHeight(x, z) ?? 0;
           c.player.setPosition(x, gy, z, yaw);
+          const distId = c.areaManager.currentEnv.getDistrictAt ? c.areaManager.currentEnv.getDistrictAt(x, z) : areaId;
+          c.player.loco.districtId = distId;
+          c.gameState.data.player.districtId = distId;
+          if (c.ui && typeof c.ui._applyDistrictLabel === 'function') {
+            c.ui._applyDistrictLabel(c.areaManager.currentAreaDef, distId);
+          }
+          if (typeof c.snapCameraToPlayer === 'function') c.snapCameraToPlayer();
         }
         return this.getSnapshot();
       },
@@ -172,8 +183,13 @@ export class DebugTools {
       importSave: (jsonText) => {
         const res = c.saveManager.safeImportJson(jsonText);
         if (res.ok) {
-          c.gameState.replaceData(res.data);
-          c.clock.data = res.data;
+          if (typeof c.replaceActiveSave === 'function') {
+            c.replaceActiveSave(res.data);
+          } else {
+            c.gameState.replaceData(res.data);
+            c.clock.data = res.data;
+            c.features.setSaveData(res.data);
+          }
         }
         return res;
       },

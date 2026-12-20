@@ -1,6 +1,6 @@
 /**
- * Data-driven NPC definitions — schedule/area placement, GLB visual, favorite gifts,
- * quest links, and branching dialogue options.
+ * Data-driven NPC definitions — unified Cloudberry Island district placement, GLB visual,
+ * favorite gifts, quest links, and branching dialogue options.
  */
 export const NPCS = [
   {
@@ -10,7 +10,9 @@ export const NPCS = [
     glbUrl: '/extracted/characters/pekkle/character.glb',
     scale: 1.28,
     areaId: 'cloudberry_cove',
+    districtId: 'cloudberry_cove',
     position: [4.15, -0.65],
+    approach: [2.85, -0.35],
     baseYaw: -0.65,
     favoriteItems: ['cloudberry', 'cinnamon_roll'],
     questIds: ['pekkle_cloudberries'],
@@ -24,7 +26,7 @@ export const NPCS = [
       {
         label: '🗺️ Where should I explore?',
         responseText:
-          'Try stepping through your turquoise cottage door to decorate inside, or stroll down the southern wooden pier to visit Hello Kitty & Pompompurin at Starlight Beach!',
+          'Cross the wooden bridge east to visit Hello Kitty & Pompompurin at Starlight Beach, climb west through Blossom Garden to the Cloudrest Heights gazebo, or step through your mint door to decorate!',
       },
       {
         label: '✨ Play Cloud Star Catch!',
@@ -40,7 +42,9 @@ export const NPCS = [
     glbUrl: '/extracted/characters/mymelody/character.glb',
     scale: 1.22,
     areaId: 'cloudberry_cove',
+    districtId: 'cloudberry_cove',
     position: [-5.3, 4.9],
+    approach: [-4.0, 4.35],
     baseYaw: 0.72,
     favoriteItems: ['cloudberry', 'cinnamon_roll'],
     questIds: ['mymelody_decorate'],
@@ -61,18 +65,20 @@ export const NPCS = [
     role: 'Starlight Beach Baker',
     glbUrl: '/extracted/characters/hellokitty/character.glb',
     scale: 1.22,
-    areaId: 'starlight_beach',
-    position: [-2.8, -1.6],
-    baseYaw: 0.45,
+    areaId: 'cloudberry_cove',
+    districtId: 'starlight_beach',
+    position: [19.2, 1.4],
+    approach: [19.8, 2.75],
+    baseYaw: 0.35,
     favoriteItems: ['seashell', 'cinnamon_roll', 'cloudberry'],
     questIds: ['hellokitty_shells'],
     greeting: () =>
-      'Welcome to Starlight Beach, Cinnamoroll! The ocean breeze is wonderful for baking and shell-hunting!',
+      'Welcome to Starlight Beach, Cinnamoroll! The ocean breeze across the bridge is wonderful for baking and shell-hunting!',
     favoriteGiftLine: 'Aww, thank you so much, Cinnamoroll! You can never have too many sweet friends! 🎀',
     branches: [
       {
         label: '🏡 Head back to Cloudberry Cove',
-        action: { type: 'travel', areaId: 'cloudberry_cove', spawnId: 'from_beach' },
+        action: { type: 'travel', areaId: 'cloudberry_cove', spawnId: 'default' },
       },
     ],
   },
@@ -82,13 +88,15 @@ export const NPCS = [
     role: 'Beach Chill Captain',
     glbUrl: '/extracted/characters/pompompurin/character.glb',
     scale: 1.18,
-    areaId: 'starlight_beach',
-    position: [3.6, -0.4],
-    baseYaw: -0.6,
+    areaId: 'cloudberry_cove',
+    districtId: 'starlight_beach',
+    position: [25.6, 2.6],
+    approach: [24.2, 3.0],
+    baseYaw: -0.65,
     favoriteItems: ['cinnamon_roll', 'starfish', 'sanddollar'],
     questIds: ['pompom_starcatch'],
     greeting: () =>
-      'Hiii Cinnamoroll~ Nothing beats listening to the waves, catching floating sky stars, and taking a cozy nap!',
+      'Hiii Cinnamoroll~ Nothing beats listening to the waves, catching floating sky stars in the south clearing, and taking a cozy nap!',
     favoriteGiftLine: 'Yaaay!! Thank you, Cinnamoroll! That makes me want to do a happy little wiggle! 🍮',
     branches: [
       {

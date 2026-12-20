@@ -1,7 +1,7 @@
 import * as THREE from '../web_character_viewer/vendor/three.module.js';
 
 import { EventBus } from './core/events.js';
-import { DEFAULT_SAVE_KEY, SaveManager } from './core/save.js';
+import { DEFAULT_SAVE_KEY, SaveManager, reconcileWorldLayout } from './core/save.js';
 import { ContentRegistry } from './core/registry.js';
 import { FeatureManager } from './core/features.js';
 import { GameClock } from './core/clock.js';
@@ -18,11 +18,11 @@ import { GameUI } from './systems/ui.js';
 
 import { createBlobShadowTexture, registerProceduralPropFallbacks } from './world/prop_builders.js';
 import { CinnamorollController } from './world/character.js';
+import { CozyCameraRig } from './world/camera_rig.js';
 import { AreaManager } from './world/area_manager.js';
 
 import { CLOUDBERRY_COVE_AREA } from './world/areas/cloudberry_cove.js';
 import { COTTAGE_INTERIOR_AREA } from './world/areas/cottage_interior.js';
-import { STARLIGHT_BEACH_AREA } from './world/areas/starlight_beach.js';
 
 import { ITEMS } from './content/items.js';
 import { NPCS } from './content/npcs.js';
@@ -38,10 +38,13 @@ const forceFallbackProps = urlParams.get('fallback') === '1' || urlParams.get('f
 const forcedTimePhase = urlParams.get('time'); // morning | day | golden | starlight
 const startFresh = urlParams.get('fresh') === '1';
 
+const isMobileViewport = () => window.innerWidth <= 768 || (window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
+const prefersReducedMotion = () => Boolean(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+
 // --- 1. Core Systems (Events, Versioned Save, Clock, Registry, Features, Assets) ---
 const events = new EventBus();
 const saveManager = new SaveManager({ key: customSaveKey });
-const initialSave = startFresh ? saveManager.reset() : saveManager.load();
+const initialSave = reconcileWorldLayout(startFresh ? saveManager.reset() : saveManager.load());
 const clock = new GameClock(initialSave, events);
 clock.checkRealtimeRollover();
 
@@ -51,24 +54,36 @@ registry.registerNpcs(NPCS);
 registry.registerQuests(QUESTS);
 registry.registerArea(CLOUDBERRY_COVE_AREA);
 registry.registerArea(COTTAGE_INTERIOR_AREA);
-registry.registerArea(STARLIGHT_BEACH_AREA);
 registry.registerActivity(STAR_CATCH_ACTIVITY);
 
 const sound = new SoundEngine(initialSave.settings.muted);
 const assets = new AssetManager({ forceProceduralFallback: forceFallbackProps });
 registerProceduralPropFallbacks(assets);
 
-// Apply enabled isolated content packs (respecting ?disable=<id> & persisted save overrides)
+const gameState = new GameState({ saveManager, registry, events, initialData: initialSave });
+
+// Live getter guarantees `features.saveData` ALWAYS references the active save after reset/import!
 const areaHooks = [];
 const features = new FeatureManager({
-  saveData: initialSave,
+  getSaveData: () => gameState.data,
   urlOverrides: FeatureManager.parseUrlOverrides(window.location.search),
   events,
 });
 features.registerPack(createTropicalMusicBoxPack({ THREE }));
 features.applyEnabledPacks({ registry, assets, areaHooks });
 
-const gameState = new GameState({ saveManager, registry, events, initialData: initialSave });
+/**
+ * Centralized save replacement (PR #2 follow-up fix):
+ * Guarantees `gameState.data`, `clock.data`, and `features.saveData` always reference
+ * the exact same replacement save object after reset or import.
+ */
+function replaceActiveSave(nextData) {
+  const reconciled = reconcileWorldLayout(nextData);
+  gameState.replaceData(reconciled);
+  clock.data = reconciled;
+  features.setSaveData(reconciled);
+  return reconciled;
+}
 
 if (forcedTimePhase) {
   const phaseMins = { morning: 9 * 60, day: 13 * 60 + 25, golden: 18 * 60 + 15, starlight: 21 * 60 + 30 };
@@ -78,34 +93,31 @@ if (forcedTimePhase) {
   }
 }
 
-// --- 3. Three.js Renderer, Scene & Animal Crossing Elevated Camera ---
+// --- 2. Three.js Renderer, Scene & Cozy Camera Rig ---
 const canvas = document.getElementById('gameCanvas');
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
-renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+const mobileStart = isMobileViewport();
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, mobileStart ? 1.5 : 2.0));
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.04;
+renderer.toneMappingExposure = 0.92;
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(37, window.innerWidth / window.innerHeight, 0.1, 140);
+const cameraRig = new CozyCameraRig(camera, { modeIndex: gameState.data.settings.cameraMode || 0 });
+cameraRig.reducedMotion = prefersReducedMotion();
 
-const CAMERA_MODES = [
-  { name: 'Cozy', offset: new THREE.Vector3(0, 8.4, 11.6), lookOffset: new THREE.Vector3(0, 0.45, -1.65) },
-  { name: 'Close', offset: new THREE.Vector3(0, 5.4, 7.6), lookOffset: new THREE.Vector3(0, 0.6, -0.55) },
-  { name: 'Scenic', offset: new THREE.Vector3(0, 11.4, 15.2), lookOffset: new THREE.Vector3(0, 0.3, -2.1) },
-];
-let cameraModeIdx = gameState.data.settings.cameraMode || 0;
-
-// --- 4. World, Player, Gameplay Systems & Cozy UI ---
+// --- 3. World, Player, Gameplay Systems & Cozy UI ---
 const shadowTex = createBlobShadowTexture();
-const player = new CinnamorollController(scene, shadowTex);
+const player = new CinnamorollController(scene, shadowTex, { events });
+player.reducedMotion = prefersReducedMotion();
 const dialogue = new DialogueEngine({ registry, gameState, events });
 const interactions = new InteractionSystem(events);
 const placement = new PlacementSystem({ scene, assets, gameState, events, sound });
-const activities = new ActivityRunner({ registry, scene, gameState, events, sound });
+const activities = new ActivityRunner({ registry, scene, assets, gameState, events, sound });
 
 // Ground walk target ring
 const targetRing = new THREE.Mesh(
@@ -124,6 +136,45 @@ scene.add(targetRing);
 
 let cinnamorollOutfits = [];
 
+// Input state (declared early so UI & travel hooks can clear held input cleanly)
+const keys = new Set();
+let spaceHeld = false;
+let jumpBtnHeld = false;
+let walkTarget = null;
+let steerPointerId = null;
+let pointerDownPos = { x: 0, y: 0 };
+let isDraggingSteer = false;
+const dragSteerVec = new THREE.Vector3();
+let dragSteerMag = 0;
+
+function clearAllHeldInput({ keepWalkTarget = false } = {}) {
+  keys.clear();
+  spaceHeld = false;
+  jumpBtnHeld = false;
+  steerPointerId = null;
+  isDraggingSteer = false;
+  dragSteerVec.set(0, 0, 0);
+  dragSteerMag = 0;
+  if (!keepWalkTarget) {
+    walkTarget = null;
+    targetRing.visible = false;
+  }
+}
+
+function handleJumpButtonDown() {
+  if (!areaManager.currentAreaDef?.allowFly && areaManager.currentAreaDef?.allowJump === false) {
+    ui.notify('Too cozy to jump or fly indoors — step outside!', 2.2);
+    return;
+  }
+  if (placement.isPlacing()) return;
+  jumpBtnHeld = true;
+  player.queueJumpPress();
+}
+
+function handleJumpButtonUp() {
+  jumpBtnHeld = false;
+}
+
 const ui = new GameUI({
   registry,
   gameState,
@@ -134,7 +185,9 @@ const ui = new GameUI({
   placement,
   features,
   callbacks: {
-    onToggleFly: () => toggleFlyMode(),
+    onJumpPointerDown: () => handleJumpButtonDown(),
+    onJumpPointerUp: () => handleJumpButtonUp(),
+    onToggleFly: () => handleJumpButtonDown(),
     onInteract: () => triggerPrimaryInteract(),
     onStartPlace: (itemId, itemDef) => placement.startPlacing(itemId, itemDef),
     onConfirmPlace: () => {
@@ -152,20 +205,19 @@ const ui = new GameUI({
       await equipOutfit(outfit, { burst: true });
     },
     onCycleCamera: () => {
-      cameraModeIdx = (cameraModeIdx + 1) % CAMERA_MODES.length;
-      gameState.data.settings.cameraMode = cameraModeIdx;
+      const modeName = cameraRig.cycleMode();
+      gameState.data.settings.cameraMode = cameraRig.modeIndex;
       gameState.touch();
-      ui.notify(`📷 Camera: ${CAMERA_MODES[cameraModeIdx].name}`, 1.8);
+      ui.notify(`📷 Camera: ${modeName}`, 1.8);
     },
     onExportSave: () => saveManager.exportJson(gameState.data),
     onImportSave: (rawJson) => {
       const res = saveManager.safeImportJson(rawJson);
       if (res.ok) {
-        gameState.replaceData(res.data);
-        clock.data = res.data;
-        const targetArea = registry.getArea(res.data.player.areaId) ? res.data.player.areaId : 'cloudberry_cove';
+        const reconciled = replaceActiveSave(res.data);
+        const targetArea = registry.getArea(reconciled.player.areaId) ? reconciled.player.areaId : 'cloudberry_cove';
         travelToArea(targetArea, {
-          customPos: [res.data.player.position[0], res.data.player.position[2], res.data.player.yaw || 0],
+          customPos: [reconciled.player.position[0], reconciled.player.position[2], reconciled.player.yaw || 0],
           fade: false,
         });
       }
@@ -178,9 +230,7 @@ const ui = new GameUI({
 });
 
 async function resetToFresh() {
-  const fresh = saveManager.reset();
-  gameState.replaceData(fresh);
-  clock.data = fresh;
+  const fresh = replaceActiveSave(saveManager.reset());
   await travelToArea(fresh.player.areaId, {
     customPos: [fresh.player.position[0], fresh.player.position[2], fresh.player.yaw],
     fade: false,
@@ -200,36 +250,55 @@ const areaManager = new AreaManager({
   sound,
   shadowTex,
   areaHooks,
+  isMobile: mobileStart,
   notify: (msg, dur) => ui.notify(msg, dur),
 });
 
-// --- 5. Area Travel, Outfit Equip, Fly & Activity Hooks ---
+// --- 4. Area Travel, Outfit Equip, Locomotion Events & Activity Hooks ---
 let isTransitioning = false;
-const camCurrentPos = new THREE.Vector3(0, 8.4, 12.0);
-const camCurrentLook = new THREE.Vector3(0, 0.45, -1.3);
 
 function snapCameraToPlayer() {
-  const cfg = CAMERA_MODES[cameraModeIdx];
-  const isInterior = areaManager.currentAreaDef && !areaManager.currentAreaDef.outdoorLighting;
-  const off = isInterior ? new THREE.Vector3(0, 6.4, 8.8) : cfg.offset;
-  camCurrentPos.copy(player.root.position).add(off);
-  camCurrentLook.copy(player.root.position).add(cfg.lookOffset);
-  camera.position.copy(camCurrentPos);
-  camera.lookAt(camCurrentLook);
+  const isInterior = Boolean(areaManager.currentAreaDef && !areaManager.currentAreaDef.outdoorLighting);
+  const gy = areaManager.currentEnv?.getGroundHeight?.(player.root.position.x, player.root.position.z);
+  cameraRig.snap({
+    x: player.root.position.x,
+    y: player.root.position.y,
+    z: player.root.position.z,
+    groundY: Number.isFinite(gy) ? gy : player.root.position.y,
+    isInterior,
+  });
 }
 
 async function travelToArea(areaId, { spawnId = 'default', customPos = null, fade = true } = {}) {
   if (isTransitioning) return;
   isTransitioning = true;
-  walkTarget = null;
-  targetRing.visible = false;
+  clearAllHeldInput();
   placement.cancel();
   if (activities.isRunning()) activities.cancel();
   sound.playPortal();
 
+  const sameAreaFastTravel =
+    areaManager.currentAreaDef &&
+    areaManager.currentAreaDef.id === areaId &&
+    areaManager.currentEnv &&
+    (spawnId !== 'default' || customPos !== null || areaId === 'cloudberry_cove');
+
   const run = async () => {
-    await areaManager.loadArea(areaId, { spawnId, player, customPos });
-    ui.setFlyButtonState(player.isFlying);
+    cameraRig.clearOcclusionFades();
+    if (sameAreaFastTravel && areaManager.currentAreaDef.id === areaId && !customPos) {
+      // Fast-travel to a district arrival anchor inside the already-loaded unified island
+      const def = areaManager.currentAreaDef;
+      const sp = def.spawns[spawnId] || def.spawns.default || [0, 4.0, 0];
+      const gy = areaManager.currentEnv.getGroundHeight(sp[0], sp[1]) ?? 0;
+      player.setPosition(sp[0], gy, sp[1], sp[2] ?? 0);
+      const distId = areaManager.currentEnv.getDistrictAt ? areaManager.currentEnv.getDistrictAt(sp[0], sp[1]) : areaId;
+      player.loco.districtId = distId;
+      gameState.data.player.districtId = distId;
+      ui._applyDistrictLabel(def, distId);
+    } else {
+      await areaManager.loadArea(areaId, { spawnId, player, customPos });
+    }
+    ui.setFlyButtonState(player.locomotionMode);
     snapCameraToPlayer();
     persistPlayerPosition(true);
   };
@@ -266,18 +335,6 @@ async function equipOutfit(outfit, { burst = true, silent = false } = {}) {
   }
 }
 
-function toggleFlyMode() {
-  if (!areaManager.currentAreaDef?.allowFly) {
-    ui.notify('Too cozy to fly indoors — try flying outside!', 2.2);
-    return;
-  }
-  const flying = player.toggleFly(null, { allowFly: true });
-  gameState.data.player.flying = flying;
-  gameState.touch();
-  ui.setFlyButtonState(flying);
-  if (flying) sound.playOutfitSparkle();
-}
-
 function triggerPrimaryInteract() {
   if (placement.isPlacing()) {
     if (areaManager.currentAreaDef) {
@@ -287,7 +344,6 @@ function triggerPrimaryInteract() {
     return;
   }
   if (interactions.trigger()) return;
-  // Friendly wave if nothing is in interaction range!
   walkTarget = null;
   targetRing.visible = false;
   player.triggerAction('Cinnamoroll_Wave', 1.7, 'EmoteB');
@@ -297,91 +353,117 @@ events.on('area:requestTravel', ({ areaId, spawnId }) => {
   travelToArea(areaId, { spawnId, fade: true });
 });
 events.on('dialogue:requestStart', ({ npcId }) => {
-  walkTarget = null;
-  targetRing.visible = false;
+  clearAllHeldInput();
   dialogue.startNpcDialogue(npcId);
 });
+events.on('dialogue:opened', () => clearAllHeldInput());
 events.on('activity:requestStart', ({ activityId }) => {
   if (!areaManager.currentAreaDef?.outdoorLighting) {
-    ui.notify('Step outside to Cloudberry Cove or Starlight Beach to play!', 3.0);
+    ui.notify('Step outside onto Cloudberry Island to play!', 3.0);
     return;
   }
   activities.start(activityId, {
     getGroundHeight: (x, z) => areaManager.currentEnv.getGroundHeight(x, z),
-    getPlayBounds: () => areaManager.currentEnv.getPlayBounds(),
+    getPlayBounds: (id) => areaManager.currentEnv.getPlayBounds(id || activityId),
   });
 });
 
-// --- 6. Input Handling (Keyboard + Click/Tap-to-walk + Hold-Drag Steer) ---
-const keys = new Set();
-let walkTarget = null;
-let isPointerDown = false;
-let pointerDownPos = { x: 0, y: 0 };
-let isDraggingSteer = false;
-const dragSteerVec = new THREE.Vector3();
+events.on('player:flightStarted', () => {
+  gameState.data.player.flying = true;
+  gameState.touch();
+  sound.playOutfitSparkle();
+});
+events.on('player:landed', () => {
+  if (gameState.data.player.flying) {
+    gameState.data.player.flying = false;
+    gameState.touch();
+  }
+});
+events.on('player:districtEntered', ({ to }) => {
+  gameState.data.player.districtId = to;
+  if (to === 'starlight_beach') {
+    gameState.setFlag('visited_beach', true);
+  }
+});
+
+// --- 5. Input Handling (Keyboard + Independent Multitouch Drag-Steer & Jump + Tap-to-Walk) ---
 const raycaster = new THREE.Raycaster();
 const pointerNdc = new THREE.Vector2();
+const STEER_DEADZONE_PX = 18;
+const STEER_MAX_RADIUS_PX = 64;
 
 function raycastGround(clientX, clientY) {
-  if (!areaManager.currentEnv?.groundMesh) return null;
+  const targets = areaManager.currentEnv?.raycastGroundTargets || (areaManager.currentEnv?.groundMesh ? [areaManager.currentEnv.groundMesh] : []);
+  if (!targets.length) return null;
   const rect = canvas.getBoundingClientRect();
   pointerNdc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
   pointerNdc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
   raycaster.setFromCamera(pointerNdc, camera);
-  const hits = raycaster.intersectObject(areaManager.currentEnv.groundMesh, false);
+  const hits = raycaster.intersectObjects(targets, false);
   return hits.length > 0 ? hits[0].point : null;
 }
 
 canvas.addEventListener('pointerdown', (e) => {
   if (ui.isBlockingInput()) return;
   if (e.button !== 0 && e.pointerType === 'mouse') return;
-  isPointerDown = true;
+  // Track only one steering pointer on the canvas so a second finger can press #btnFly independently!
+  if (steerPointerId !== null) return;
+  steerPointerId = e.pointerId;
   isDraggingSteer = false;
   pointerDownPos = { x: e.clientX, y: e.clientY };
   dragSteerVec.set(0, 0, 0);
-  canvas.setPointerCapture(e.pointerId);
+  dragSteerMag = 0;
+  try {
+    canvas.setPointerCapture(e.pointerId);
+  } catch {
+    // ignore synthetic events
+  }
 });
 
 canvas.addEventListener('pointermove', (e) => {
-  if (!isPointerDown || ui.isBlockingInput()) return;
+  if (steerPointerId === null || e.pointerId !== steerPointerId || ui.isBlockingInput()) return;
   const dx = e.clientX - pointerDownPos.x;
   const dy = e.clientY - pointerDownPos.y;
   const dist = Math.hypot(dx, dy);
-  if (dist > 18) {
+  if (dist > STEER_DEADZONE_PX) {
     isDraggingSteer = true;
     walkTarget = null;
     targetRing.visible = false;
-    const mag = Math.min(1, dist / 72);
-    dragSteerVec.set((dx / dist) * mag, 0, (dy / dist) * mag);
+    const mag = Math.min(1, (dist - STEER_DEADZONE_PX) / (STEER_MAX_RADIUS_PX - STEER_DEADZONE_PX));
+    dragSteerMag = Math.max(0.2, mag);
+    dragSteerVec.set((dx / dist) * dragSteerMag, 0, (dy / dist) * dragSteerMag);
   }
 });
 
-canvas.addEventListener('pointerup', (e) => {
-  if (!isPointerDown) return;
-  isPointerDown = false;
-  if (!isDraggingSteer && !ui.isBlockingInput()) {
+const endSteerPointer = (e, cancelled = false) => {
+  if (steerPointerId === null || (e.pointerId !== undefined && e.pointerId !== steerPointerId)) return;
+  steerPointerId = null;
+  const wasDragging = isDraggingSteer;
+  isDraggingSteer = false;
+  dragSteerVec.set(0, 0, 0);
+  dragSteerMag = 0;
+
+  if (!cancelled && !wasDragging && !ui.isBlockingInput()) {
     const pt = raycastGround(e.clientX, e.clientY);
-    if (pt) {
-      if (placement.isPlacing()) {
-        placement.setPreviewAt(pt.x, areaManager.currentEnv.getGroundHeight(pt.x, pt.z), pt.z);
-        const res = placement.confirm(areaManager.currentAreaDef.id);
-        if (res) ui.notify('🏡 Decoration placed and saved!', 2.4);
-      } else {
-        walkTarget = new THREE.Vector3(pt.x, areaManager.currentEnv.getGroundHeight(pt.x, pt.z), pt.z);
-        targetRing.position.set(pt.x, walkTarget.y + 0.04, pt.z);
-        targetRing.visible = true;
+    if (pt && areaManager.currentEnv) {
+      const gy = areaManager.currentEnv.getGroundHeight(pt.x, pt.z);
+      if (gy !== null && Number.isFinite(gy)) {
+        if (placement.isPlacing()) {
+          placement.setPreviewAt(pt.x, gy, pt.z);
+          const res = placement.confirm(areaManager.currentAreaDef.id);
+          if (res) ui.notify('🏡 Decoration placed and saved!', 2.4);
+        } else if (areaManager.currentEnv.isWalkable(pt.x, pt.z)) {
+          walkTarget = new THREE.Vector3(pt.x, gy, pt.z);
+          targetRing.position.set(pt.x, gy + 0.04, pt.z);
+          targetRing.visible = true;
+        }
       }
     }
   }
-  isDraggingSteer = false;
-  dragSteerVec.set(0, 0, 0);
-});
+};
 
-canvas.addEventListener('pointercancel', () => {
-  isPointerDown = false;
-  isDraggingSteer = false;
-  dragSteerVec.set(0, 0, 0);
-});
+canvas.addEventListener('pointerup', (e) => endSteerPointer(e, false));
+canvas.addEventListener('pointercancel', (e) => endSteerPointer(e, true));
 
 window.addEventListener('keydown', (e) => {
   if (document.activeElement && document.activeElement.tagName === 'INPUT') {
@@ -402,25 +484,44 @@ window.addEventListener('keydown', (e) => {
   }
   if (ui.isBlockingInput()) return;
 
+  if (code === 'Space') {
+    if (!e.repeat) {
+      spaceHeld = true;
+      if (!areaManager.currentAreaDef?.allowFly && areaManager.currentAreaDef?.allowJump === false) {
+        ui.notify('Too cozy to jump or fly indoors — step outside!', 2.2);
+      } else if (!placement.isPlacing()) {
+        player.queueJumpPress();
+      }
+    }
+    return;
+  }
+
+  if (e.repeat) return;
   if (code === 'KeyE' || code === 'Enter') triggerPrimaryInteract();
-  else if (code === 'Space') toggleFlyMode();
   else if (code === 'KeyR' && placement.isPlacing()) placement.rotate(Math.PI / 4);
-  else if (code === 'KeyQ') ui.openModal('quests');
-  else if (code === 'KeyB' || code === 'KeyI') ui.openModal('bag');
-  else if (code === 'KeyO') ui.openModal('outfits');
-  else if (code === 'KeyM') ui.openModal('map');
+  else if (code === 'KeyQ') { clearAllHeldInput(); ui.openModal('quests'); }
+  else if (code === 'KeyB' || code === 'KeyI') { clearAllHeldInput(); ui.openModal('bag'); }
+  else if (code === 'KeyO') { clearAllHeldInput(); ui.openModal('outfits'); }
+  else if (code === 'KeyM') { clearAllHeldInput(); ui.openModal('map'); }
+  else if (code === 'KeyC') {
+    const modeName = cameraRig.cycleMode();
+    gameState.data.settings.cameraMode = cameraRig.modeIndex;
+    gameState.touch();
+    ui.notify(`📷 Camera: ${modeName}`, 1.8);
+  }
   else if (code === 'KeyF') player.triggerAction('Cinnamoroll_Dance', 2.4, 'EmoteC');
 });
 
-window.addEventListener('keyup', (e) => keys.delete(e.code));
-window.addEventListener('blur', () => {
-  keys.clear();
-  isPointerDown = false;
-  isDraggingSteer = false;
-  dragSteerVec.set(0, 0, 0);
+window.addEventListener('keyup', (e) => {
+  keys.delete(e.code);
+  if (e.code === 'Space') spaceHeld = false;
+});
+window.addEventListener('blur', () => clearAllHeldInput());
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) clearAllHeldInput();
 });
 
-// --- 7. Main Game Loop & Position Auto-Save ---
+// --- 6. Main Game Loop & Position Auto-Save ---
 let posSaveTimer = 0;
 function persistPlayerPosition(immediate = false) {
   gameState.data.player.position = [
@@ -429,25 +530,32 @@ function persistPlayerPosition(immediate = false) {
     Number(player.root.position.z.toFixed(2)),
   ];
   gameState.data.player.yaw = Number(player.yaw.toFixed(2));
+  gameState.data.player.districtId = player.loco.districtId || gameState.data.player.areaId;
   if (immediate) saveManager.saveNow(gameState.data);
   else saveManager.scheduleSave(gameState.data, 450);
 }
 
 const frameClock = new THREE.Clock();
 const moveVec = new THREE.Vector3();
-const desiredCamPos = new THREE.Vector3();
-const desiredCamLook = new THREE.Vector3();
 
 function animate() {
   requestAnimationFrame(animate);
-  const dt = Math.min(frameClock.getDelta(), 0.05);
+  const dt = Math.min(frameClock.getDelta(), 0.10);
   const elapsed = frameClock.elapsedTime;
 
   clock.update(dt);
   ui.update(dt);
 
+  const blockedByUi = ui.isBlockingInput() || isTransitioning;
+  if (blockedByUi) {
+    spaceHeld = false;
+    jumpBtnHeld = false;
+  }
+
   moveVec.set(0, 0, 0);
-  if (!ui.isBlockingInput() && !isTransitioning) {
+  let wantsJog = false;
+
+  if (!blockedByUi) {
     if (keys.has('KeyW') || keys.has('ArrowUp')) moveVec.z -= 1;
     if (keys.has('KeyS') || keys.has('ArrowDown')) moveVec.z += 1;
     if (keys.has('KeyA') || keys.has('ArrowLeft')) moveVec.x -= 1;
@@ -457,28 +565,43 @@ function animate() {
       moveVec.normalize();
       walkTarget = null;
       targetRing.visible = false;
+      wantsJog = keys.has('ShiftLeft') || keys.has('ShiftRight');
     } else if (isDraggingSteer && dragSteerVec.lengthSq() > 0.001) {
       moveVec.copy(dragSteerVec);
+      wantsJog = dragSteerMag >= 0.75; // Outer 75-100% of steering radius triggers jog
     } else if (walkTarget) {
       const dx = walkTarget.x - player.root.position.x;
       const dz = walkTarget.z - player.root.position.z;
       const dist = Math.hypot(dx, dz);
-      if (dist < 0.34) {
+      if (dist < 0.34 || player.loco.blockedTime >= 0.35) {
         walkTarget = null;
         targetRing.visible = false;
       } else {
-        const slow = Math.min(1, dist / 1.15);
+        const slow = Math.min(1, dist / 0.95);
         moveVec.set((dx / dist) * slow, 0, (dz / dist) * slow);
+        wantsJog = dist > 4.2;
       }
     }
   }
 
-  const isSprinting =
-    keys.has('ShiftLeft') ||
-    keys.has('ShiftRight') ||
-    (walkTarget !== null && Math.hypot(walkTarget.x - player.root.position.x, walkTarget.z - player.root.position.z) > 4.2);
+  const allowJump = Boolean(areaManager.currentAreaDef?.allowJump !== false && !placement.isPlacing());
+  const allowFly = Boolean(areaManager.currentAreaDef?.allowFly && !placement.isPlacing());
 
-  player.update(dt, elapsed, moveVec, isSprinting, areaManager.currentEnv);
+  player.update(
+    dt,
+    elapsed,
+    {
+      moveX: moveVec.x,
+      moveZ: moveVec.z,
+      jog: wantsJog,
+      jumpHeld: !blockedByUi && (spaceHeld || jumpBtnHeld),
+      allowJump,
+      allowFly,
+    },
+    areaManager.currentEnv,
+  );
+
+  ui.setFlyButtonState(player.locomotionMode);
   areaManager.update(dt, elapsed, player.root.position);
 
   if (placement.isPlacing() && areaManager.currentEnv) {
@@ -486,7 +609,7 @@ function animate() {
   }
 
   interactions.update(player.root.position, areaManager.getAllInteractables(), {
-    disabled: ui.isBlockingInput() || placement.isPlacing() || isTransitioning,
+    disabled: blockedByUi || placement.isPlacing(),
   });
 
   if (activities.isRunning()) {
@@ -507,20 +630,19 @@ function animate() {
     }
   }
 
-  // Smooth Animal Crossing camera follow
-  const cfg = CAMERA_MODES[cameraModeIdx];
-  const isInterior = areaManager.currentAreaDef && !areaManager.currentAreaDef.outdoorLighting;
-  const offset = isInterior ? new THREE.Vector3(0, 6.4, 8.8) : cfg.offset;
-  desiredCamPos.copy(player.root.position).add(offset);
-  desiredCamPos.y += player.hoverHeight * 0.45;
-  desiredCamLook.copy(player.root.position).add(cfg.lookOffset);
-  desiredCamLook.y += player.hoverHeight * 0.55;
-
-  const camLerp = 1 - Math.exp(-5.5 * dt);
-  camCurrentPos.lerp(desiredCamPos, camLerp);
-  camCurrentLook.lerp(desiredCamLook, camLerp);
-  camera.position.copy(camCurrentPos);
-  camera.lookAt(camCurrentLook);
+  // Cozy Camera Rig update
+  const isInterior = Boolean(areaManager.currentAreaDef && !areaManager.currentAreaDef.outdoorLighting);
+  cameraRig.setInterior(isInterior);
+  const gy = areaManager.currentEnv?.getGroundHeight?.(player.root.position.x, player.root.position.z);
+  cameraRig.update(dt, {
+    playerX: player.root.position.x,
+    playerY: player.root.position.y,
+    playerZ: player.root.position.z,
+    vx: player.loco.vx,
+    vz: player.loco.vz,
+    groundY: Number.isFinite(gy) ? gy : player.root.position.y,
+    areaEnv: areaManager.currentEnv,
+  });
 
   renderer.render(scene, camera);
 }
@@ -528,12 +650,14 @@ function animate() {
 window.addEventListener('resize', () => {
   camera.aspect = window.innerWidth / window.innerHeight;
   camera.updateProjectionMatrix();
+  const cap = isMobileViewport() ? 1.5 : 2.0;
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, cap));
   renderer.setSize(window.innerWidth, window.innerHeight);
 });
 
 window.addEventListener('beforeunload', () => persistPlayerPosition(true));
 
-// --- 8. Bootstrap ---
+// --- 7. Bootstrap ---
 async function init() {
   ui.setLoading(true, 'Loading local HKIA props & Cinnamoroll outfits…');
   await assets.loadPropsIndex();
@@ -572,7 +696,7 @@ async function init() {
   await player.loadOutfit(startOutfit.glb, startOutfit.id, { burst: false });
   if (savedPlayer.flying && areaManager.currentAreaDef?.allowFly) {
     player.toggleFly(true, { allowFly: true });
-    ui.setFlyButtonState(true);
+    ui.setFlyButtonState(player.locomotionMode);
   }
   snapCameraToPlayer();
 
@@ -581,10 +705,10 @@ async function init() {
   if (saveManager.lastLoadStatus.status !== 'ok') {
     ui.notify(`⚠️ ${saveManager.lastLoadStatus.warning} (Backup preserved.)`, 5.0);
   } else {
-    ui.notify('☁️ Welcome to Cloudberry Cove! Walk up to Pekkle or forage glowing Cloudberries!', 4.4);
+    ui.notify('☁️ Welcome to Cloudberry Island! Press Space to jump, hold to glide, or double-tap to fly!', 4.6);
   }
 
-  // Initialize gated Developer Playtest Tools (UI ONLY mounts when ?debug=1)
+  // Initialize gated Developer Playtest Tools (UI & window.__DEBUG__ ONLY mount when ?debug=1)
   const debugTools = new DebugTools({
     registry,
     events,
@@ -606,13 +730,15 @@ async function init() {
       if (o) await equipOutfit(o, { burst: true });
     },
     resetToFresh,
+    replaceActiveSave,
+    snapCameraToPlayer,
   });
   if (debugMode) {
     debugTools.mountOverlay();
     window.__DEBUG__ = debugTools.createApi();
   }
 
-  // Expose clean debug/test handle for future agents & browser smoke tests
+  // Expose read-only runtime telemetry & handle for tests / observation
   window.__GAME__ = {
     registry,
     features,
@@ -622,6 +748,9 @@ async function init() {
     state: gameState,
     assets,
     player,
+    camera,
+    cameraRig,
+    renderer,
     areaManager,
     dialogue,
     interactions,
@@ -629,37 +758,53 @@ async function init() {
     activities,
     ui,
     travelToArea,
+    replaceActiveSave,
     equipOutfitById: async (id) => {
       const o = cinnamorollOutfits.find((x) => x.id === id);
       if (o) await equipOutfit(o, { burst: true });
     },
-    walkTo: (x, z) => {
-      walkTarget = new THREE.Vector3(x, areaManager.currentEnv.getGroundHeight(x, z), z);
-      targetRing.position.set(x, walkTarget.y + 0.04, z);
-      targetRing.visible = true;
+    getState: () => {
+      const env = areaManager.currentEnv;
+      const px = player.root.position.x;
+      const py = player.root.position.y;
+      const pz = player.root.position.z;
+      const gy = env?.getGroundHeight?.(px, pz);
+      return {
+        areaId: areaManager.currentAreaDef?.id,
+        districtId: player.loco.districtId || areaManager.currentAreaDef?.id,
+        pos: [Number(px.toFixed(3)), Number(py.toFixed(3)), Number(pz.toFixed(3))],
+        vel: [Number(player.loco.vx.toFixed(3)), Number(player.loco.vy.toFixed(3)), Number(player.loco.vz.toFixed(3))],
+        groundY: Number.isFinite(gy) ? Number(gy.toFixed(3)) : null,
+        surfaceType: player.loco.surfaceType,
+        locomotionMode: player.locomotionMode,
+        anim: player.activeActionName,
+        flying: player.isFlying,
+        hoverHeight: Number(player.hoverHeight.toFixed(3)),
+        cameraMode: cameraRig.getModeName(),
+        outfit: player.currentOutfitId,
+        pearls: gameState.getPearls(),
+        inventory: { ...gameState.data.inventory },
+        quests: {
+          active: Object.keys(gameState.data.quests.active),
+          completed: [...gameState.data.quests.completed],
+        },
+        placedCount: gameState.getPlacedProps(areaManager.currentAreaDef?.id || 'cloudberry_cove').length,
+        extractedPropsLoaded: assets._propIndex.size,
+        fallbackMode: Boolean(assets.forceProceduralFallback),
+        missingAssets: assets.missingAssetDiagnostics.slice(),
+        features: features.listPacks(),
+        plots: areaManager.listPlots().map((p) => ({ plotId: p.plotId, claimedBy: p.claimedBy })),
+        debugEnabled: debugMode,
+        nearestPrompt: interactions.activeTarget?.label || null,
+        rendererMemory: {
+          geometries: renderer.info.memory.geometries,
+          textures: renderer.info.memory.textures,
+          calls: renderer.info.render.calls,
+          triangles: renderer.info.render.triangles,
+        },
+        lastDisposalStats: areaManager.lastDisposalStats,
+      };
     },
-    interact: triggerPrimaryInteract,
-    toggleFly: toggleFlyMode,
-    getState: () => ({
-      areaId: areaManager.currentAreaDef?.id,
-      pos: player.root.position.toArray().map((v) => Number(v.toFixed(2))),
-      anim: player.activeActionName,
-      flying: player.isFlying,
-      outfit: player.currentOutfitId,
-      pearls: gameState.getPearls(),
-      inventory: { ...gameState.data.inventory },
-      quests: {
-        active: Object.keys(gameState.data.quests.active),
-        completed: [...gameState.data.quests.completed],
-      },
-      placedCount: gameState.getPlacedProps(areaManager.currentAreaDef?.id || 'cloudberry_cove').length,
-      extractedPropsLoaded: assets._propIndex.size,
-      fallbackMode: Boolean(assets.forceProceduralFallback),
-      missingAssets: assets.missingAssetDiagnostics.slice(),
-      features: features.listPacks(),
-      debugEnabled: debugMode,
-      nearestPrompt: interactions.activeTarget?.label || null,
-    }),
   };
 
   animate();

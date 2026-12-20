@@ -1,14 +1,13 @@
 #!/usr/bin/env node
 /**
- * Standardized Screenshot-Based Visual Verification Harness.
- * Captures deterministic, named screenshots of representative areas, menus, activities,
- * debug tools, asset catalog, and mobile viewports into gitignored `reports/screenshots/`.
+ * Standardized Screenshot-Based Visual Verification Harness for Cozy Island v1.
+ * Captures deterministic, named screenshots across all 4 districts, atmosphere phases,
+ * cottage interior, fallback mode, mobile portrait, and the 3 critique showcase PNGs
+ * into gitignored `reports/screenshots/`.
  *
  * Usage:
- *   node tools/capture_screenshots.mjs
- *   node tools/capture_screenshots.mjs --mode local --out reports/screenshots/local
- *   node tools/capture_screenshots.mjs --mode fallback --out reports/screenshots/fallback
- *   node tools/capture_screenshots.mjs --mode local --out reports/screenshots/run2 --compare reports/screenshots/local
+ *   node tools/capture_screenshots.mjs --mode local --out reports/screenshots/v1_neon
+ *   node tools/capture_screenshots.mjs --mode fallback --out reports/screenshots/v1_neon_fallback
  */
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -47,7 +46,7 @@ function parseArgs(argv) {
   return out;
 }
 
-async function settleFrames(page, ms = 250) {
+async function settleFrames(page, ms = 320) {
   await page.evaluate(
     () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(r)))),
   );
@@ -84,32 +83,18 @@ function compareWithBaseline(currentManifest, baselineDir) {
   const baseMap = new Map((base.shots || []).map((s) => [s.name, s]));
   const rows = [];
 
-  console.log(`\nComparison vs baseline (${baselineDir}):`);
-  if (base.mode !== currentManifest.mode) {
-    console.log(`  ℹ️  Asset mode differs: baseline="${base.mode}" vs current="${currentManifest.mode}" (expected visual differences).`);
-  }
-
   for (const shot of currentManifest.shots) {
     const prev = baseMap.get(shot.name);
     if (!prev) {
       rows.push({ name: shot.name, status: 'new' });
-      console.log(`  + ${shot.name}: NEW`);
       continue;
     }
     const exactMatch = prev.sha256 === shot.sha256;
     const sizeDeltaPct = Number((((shot.bytes - prev.bytes) / Math.max(1, prev.bytes)) * 100).toFixed(1));
     const status = exactMatch ? 'identical' : Math.abs(sizeDeltaPct) > 25 ? 'large_delta' : 'changed';
     rows.push({ name: shot.name, status, sizeDeltaPct });
-    console.log(
-      `  ${exactMatch ? '=' : '~'} ${shot.name}: ${status} (size delta ${sizeDeltaPct >= 0 ? '+' : ''}${sizeDeltaPct}%)`,
-    );
   }
-  return {
-    baselineDir,
-    baselineMode: base.mode,
-    currentMode: currentManifest.mode,
-    rows,
-  };
+  return { baselineDir, baselineMode: base.mode, currentMode: currentManifest.mode, rows };
 }
 
 async function main() {
@@ -126,7 +111,7 @@ async function main() {
 
   try {
     // -------------------------------------------------------------------------
-    // 1. Desktop (1280x800) Game Views
+    // 1. Desktop (1280x800) Unified Island Viewpoints + Critique Showcase Shots
     // -------------------------------------------------------------------------
     const dCtx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
     const dPage = await dCtx.newPage();
@@ -137,14 +122,20 @@ async function main() {
         { waitUntil: 'domcontentloaded' },
       );
       await waitForGameReady(dPage);
+      // Give async HKIA GLB scenery a moment to finish loading cleanly before first shot
+      await settleFrames(dPage, 900);
 
-      // Hide transient welcome toast for clean framing & place player cleanly in front of garden
-      await dPage.evaluate(async () => {
-        document.getElementById('speechBubble').hidden = true;
-        await window.__DEBUG__.teleport('cloudberry_cove', 0.2, 4.1, 0.0);
-        window.__DEBUG__.setPhase('day');
-      });
-      await settleFrames(dPage, 300);
+      const moveToView = async (areaId, x, z, yaw = 0, phase = 'day', camMode = 0) => {
+        await dPage.evaluate(async ({ areaId, x, z, yaw, phase, camMode }) => {
+          document.getElementById('speechBubble').hidden = true;
+          const dbgBtn = document.getElementById('debugToggleBtn');
+          if (dbgBtn) dbgBtn.hidden = true;
+          window.__GAME__.cameraRig.setMode(camMode, { instant: true });
+          await window.__DEBUG__.teleport(areaId, x, z, yaw);
+          window.__DEBUG__.setPhase(phase);
+        }, { areaId, x, z, yaw, phase, camMode });
+        await settleFrames(dPage, 350);
+      };
 
       const gameMeta = await dPage.evaluate(() => {
         const s = window.__GAME__.getState();
@@ -155,73 +146,61 @@ async function main() {
         };
       });
 
-      // Shot 1: Cloudberry Cove outdoor overview
-      await snap(dPage, opts.outDir, 'desktop_cloudberry_cove', { ...gameMeta, area: 'cloudberry_cove' }, shots);
+      // Shot 1: Fresh Cloudberry Cove / Cottage arrival (Cozy mode, Day)
+      await moveToView('cloudberry_cove', 0.0, 4.0, 0.0, 'day', 0);
+      await snap(dPage, opts.outDir, '01_cove_overview', { ...gameMeta, district: 'cloudberry_cove' }, shots);
 
-      // Shot 2: Pekkle NPC Dialogue UI
-      await dPage.evaluate(async () => {
-        const pekkle = window.__GAME__.areaManager.dynamicInteractables.find((x) => x.id === 'npc_pekkle');
-        if (pekkle) await window.__DEBUG__.teleport('cloudberry_cove', pekkle.x, pekkle.z + 1.15, Math.PI);
-      });
-      await dPage.waitForSelector('#interactPrompt:not([hidden])');
-      await dPage.keyboard.press('KeyE');
-      await dPage.waitForSelector('#dialogueBox:not([hidden])');
-      await settleFrames(dPage, 180);
-      await snap(dPage, opts.outDir, 'desktop_pekkle_dialogue', { ...gameMeta, area: 'cloudberry_cove', ui: 'dialogue' }, shots);
-      await dPage.evaluate(() => window.__GAME__.dialogue.close());
-      await settleFrames(dPage, 100);
+      // Shot 2: Blossom Garden & Sakura Pond reveal
+      await moveToView('cloudberry_cove', -10.4, -1.6, -0.5, 'day', 0);
+      await snap(dPage, opts.outDir, '02_blossom_garden', { ...gameMeta, district: 'blossom_garden' }, shots);
 
-      // Shot 3: Tropical Melody Chime untimed flexible Activity HUD
-      await dPage.evaluate(async () => {
-        await window.__DEBUG__.teleport('cloudberry_cove', 2.45, 3.65, Math.PI);
-        window.__DEBUG__.startActivity('tmb.melody_chime');
-      });
+      // Shot 3: Cloudrest Heights Gazebo Overlook
+      await moveToView('cloudberry_cove', -10.8, -11.8, Math.PI, 'day', 0);
+      await snap(dPage, opts.outDir, '03_cloudrest_heights', { ...gameMeta, district: 'cloudrest_heights' }, shots);
+
+      // Shot 4: Starlight Beach Bridge, Palms, NPCs & Fixed-Scale Shells/Starfish
+      await moveToView('cloudberry_cove', 18.6, 4.6, 0.3, 'day', 0);
+      await snap(dPage, opts.outDir, '04_starlight_beach_bridge', { ...gameMeta, district: 'starlight_beach' }, shots);
+
+      // Shot 5: Starlight Beach Star Catch Activity (Golden Hour)
+      await moveToView('cloudberry_cove', 22.0, 7.2, 0.0, 'golden', 0);
+      await dPage.evaluate(() => window.__DEBUG__.startActivity('star_catch'));
       await dPage.waitForSelector('#activityHud:not([hidden])');
-      // Play 2 notes so progress bar shows 40% filled
-      await dPage.locator('#activitySlots button').first().click();
-      await dPage.waitForTimeout(80);
-      await dPage.locator('#activitySlots button').first().click();
-      await settleFrames(dPage, 180);
-      await snap(dPage, opts.outDir, 'desktop_melody_chime_hud', { ...gameMeta, area: 'cloudberry_cove', ui: 'activity_untimed' }, shots);
+      await settleFrames(dPage, 400);
+      await snap(dPage, opts.outDir, '05_beach_star_catch', { ...gameMeta, district: 'starlight_beach', phase: 'golden' }, shots);
       await dPage.click('#btnActivityCancel');
-      await settleFrames(dPage, 100);
+      await settleFrames(dPage, 150);
 
-      // Shot 4: Cozy Cottage Interior
-      await dPage.evaluate(async () => {
-        await window.__DEBUG__.teleport('cottage_interior', 0, 1.4, 0);
-      });
-      await settleFrames(dPage, 320);
-      await snap(dPage, opts.outDir, 'desktop_cottage_interior', { ...gameMeta, area: 'cottage_interior' }, shots);
+      // Shot 6: Music Nook plot & Tropical Music Box
+      await moveToView('cloudberry_cove', 1.65, 7.4, Math.PI / 2, 'day', 1);
+      await snap(dPage, opts.outDir, '06_music_nook', { ...gameMeta, district: 'cloudberry_cove', plot: 'cove.music_nook' }, shots);
 
-      // Shot 5: Starlight Beach with timed Star Catch Activity HUD
-      await dPage.evaluate(async () => {
-        await window.__DEBUG__.teleport('starlight_beach', 0, 2.2, 0);
-        window.__DEBUG__.setPhase('golden');
-        window.__DEBUG__.startActivity('star_catch');
-      });
-      await dPage.waitForSelector('#activityHud:not([hidden])');
-      await settleFrames(dPage, 300);
-      await snap(dPage, opts.outDir, 'desktop_starlight_beach_activity', { ...gameMeta, area: 'starlight_beach', ui: 'activity_timed' }, shots);
-      await dPage.click('#btnActivityCancel');
-      await settleFrames(dPage, 100);
+      // Shot 7: Cottage Interior
+      await moveToView('cottage_interior', 0.0, 1.5, 0.0, 'day', 0);
+      await snap(dPage, opts.outDir, '07_cottage_interior', { ...gameMeta, area: 'cottage_interior' }, shots);
 
-      // Shot 6: Wardrobe Modal
-      await dPage.evaluate(() => window.__DEBUG__.setPhase('day'));
-      await dPage.click('#btnOutfits');
-      await dPage.waitForSelector('#modalBackdrop:not([hidden])');
-      await settleFrames(dPage, 200);
-      await snap(dPage, opts.outDir, 'desktop_wardrobe', { ...gameMeta, ui: 'wardrobe' }, shots);
-      await dPage.click('#btnCloseModal');
-      await settleFrames(dPage, 100);
+      // Shot 8: Golden Hour atmosphere across Cove & Bridge
+      await moveToView('cloudberry_cove', 6.5, 4.2, 0.4, 'golden', 2);
+      await snap(dPage, opts.outDir, '08_golden_hour', { ...gameMeta, phase: 'golden' }, shots);
 
-      // Shot 7: Gated Developer Debug Drawer (?debug=1)
-      await dPage.evaluate(async () => {
-        await window.__DEBUG__.teleport('cloudberry_cove', 0.2, 4.1, 0);
-      });
-      await dPage.click('#debugToggleBtn');
-      await dPage.waitForSelector('#debugDrawer:not([hidden])');
-      await settleFrames(dPage, 180);
-      await snap(dPage, opts.outDir, 'desktop_debug_drawer', { ...gameMeta, ui: 'debug_drawer' }, shots);
+      // Shot 9: Starlight atmosphere with glowing lanterns & cottage lights
+      await moveToView('cloudberry_cove', 0.2, 4.6, 0.0, 'starlight', 0);
+      await snap(dPage, opts.outDir, '09_starlight_night', { ...gameMeta, phase: 'starlight' }, shots);
+
+      // --- 3 Dedicated Critique Showcase Shots (local mode) ---
+      if (opts.mode === 'local') {
+        // critique_overview.png: Wide Scenic overview showing cottage, blooming trees, garden rise, bridge & beach
+        await moveToView('cloudberry_cove', 3.4, 2.2, 0.15, 'day', 2);
+        await snap(dPage, opts.outDir, 'critique_overview', { ...gameMeta, showcase: 'overview' }, shots);
+
+        // critique_scale.png: Close/Cozy scale shot showing Hello Kitty + Cinnamoroll + palms + bridge + fixed-scale shells/starfish
+        await moveToView('cloudberry_cove', 21.0, 5.4, 0.0, 'day', 0);
+        await snap(dPage, opts.outDir, 'critique_scale', { ...gameMeta, showcase: 'scale' }, shots);
+
+        // critique_atmosphere.png: Starlight atmosphere with glowing warm lamp shades, cottage windows, turquoise water & bridge
+        await moveToView('cloudberry_cove', 3.4, 2.2, 0.25, 'starlight', 2);
+        await snap(dPage, opts.outDir, 'critique_atmosphere', { ...gameMeta, showcase: 'atmosphere' }, shots);
+      }
 
       dErrs.assertClean(`desktop screenshots (${opts.mode})`);
     } finally {
@@ -229,30 +208,7 @@ async function main() {
     }
 
     // -------------------------------------------------------------------------
-    // 2. Desktop Local Asset Catalog Gallery (Extracted Props + Thumbnails)
-    // -------------------------------------------------------------------------
-    const cCtx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
-    const cPage = await cCtx.newPage();
-    const cErrs = attachErrorCollectors(cPage);
-    try {
-      await cPage.goto(`${server.baseUrl}/web_character_viewer/catalog.html`, { waitUntil: 'networkidle' });
-      await cPage.waitForSelector('.card');
-      await cPage.check('#extOnly');
-      await cPage.waitForTimeout(350);
-      await snap(
-        cPage,
-        opts.outDir,
-        'desktop_asset_catalog',
-        { viewport: '1280x800', ui: 'asset_catalog', fallbackMode: opts.mode === 'fallback' },
-        shots,
-      );
-      cErrs.assertClean('asset catalog screenshot');
-    } finally {
-      await cCtx.close();
-    }
-
-    // -------------------------------------------------------------------------
-    // 3. Mobile / Touch Viewport (390x844, ordinary play — NO debug UI!)
+    // 2. Mobile Portrait Viewport (390x844, ordinary play — NO debug UI!)
     // -------------------------------------------------------------------------
     const mCtx = await browser.newContext({
       viewport: { width: 390, height: 844 },
@@ -271,7 +227,7 @@ async function main() {
       await mPage.evaluate(() => {
         document.getElementById('speechBubble').hidden = true;
       });
-      await settleFrames(mPage, 300);
+      await settleFrames(mPage, 700);
 
       const mobMeta = await mPage.evaluate(() => {
         const s = window.__GAME__.getState();
@@ -282,15 +238,7 @@ async function main() {
         };
       });
 
-      // Shot 9: Mobile Cloudberry Cove
-      await snap(mPage, opts.outDir, 'mobile_cloudberry_cove', { ...mobMeta, area: 'cloudberry_cove' }, shots);
-
-      // Shot 10: Mobile Wardrobe sheet
-      await mPage.tap('#btnOutfits');
-      await mPage.waitForSelector('#modalBackdrop:not([hidden])');
-      await settleFrames(mPage, 220);
-      await snap(mPage, opts.outDir, 'mobile_wardrobe', { ...mobMeta, ui: 'wardrobe' }, shots);
-
+      await snap(mPage, opts.outDir, '10_mobile_cove', { ...mobMeta, district: 'cloudberry_cove' }, shots);
       mErrs.assertClean(`mobile screenshots (${opts.mode})`);
     } finally {
       await mCtx.close();

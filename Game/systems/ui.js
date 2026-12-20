@@ -131,7 +131,35 @@ export class GameUI {
     this.els.btnQuests.addEventListener('click', () => this.openModal('quests'));
     this.els.btnBag.addEventListener('click', () => this.openModal('bag'));
     this.els.btnOutfits.addEventListener('click', () => this.openModal('outfits'));
-    this.els.btnFly.addEventListener('click', () => this.callbacks.onToggleFly());
+    // Contextual Jump / Glide / Land button: triggers immediately on pointerdown with independent pointer capture
+    this._jumpPointerId = null;
+    this.els.btnFly.addEventListener('pointerdown', (e) => {
+      if (this.els.btnFly.disabled || this.isBlockingInput()) return;
+      if (e.button !== 0 && e.pointerType === 'mouse') return;
+      e.preventDefault();
+      e.stopPropagation();
+      this._jumpPointerId = e.pointerId;
+      try {
+        this.els.btnFly.setPointerCapture(e.pointerId);
+      } catch {
+        // synthetic events in tests may not support capture
+      }
+      if (this.callbacks.onJumpPointerDown) this.callbacks.onJumpPointerDown(e);
+      else if (this.callbacks.onToggleFly) this.callbacks.onToggleFly();
+    });
+    const endJumpPointer = (e) => {
+      if (this._jumpPointerId !== null && e.pointerId !== undefined && e.pointerId !== this._jumpPointerId) return;
+      this._jumpPointerId = null;
+      if (this.callbacks.onJumpPointerUp) this.callbacks.onJumpPointerUp(e);
+    };
+    this.els.btnFly.addEventListener('pointerup', endJumpPointer);
+    this.els.btnFly.addEventListener('pointercancel', endJumpPointer);
+    this.els.btnFly.addEventListener('lostpointercapture', () => {
+      if (this._jumpPointerId !== null) {
+        this._jumpPointerId = null;
+        if (this.callbacks.onJumpPointerUp) this.callbacks.onJumpPointerUp();
+      }
+    });
 
     this.els.interactPrompt.addEventListener('click', () => this.callbacks.onInteract());
     this.els.btnPlaceRotate.addEventListener('click', () => this.placement.rotate(Math.PI / 4));
@@ -167,12 +195,18 @@ export class GameUI {
       if (this.activeModal) this._renderModal(this.activeModal);
     });
     this.events.on('clock:tick', () => this.refreshHud());
-    this.events.on('area:loaded', ({ def }) => {
-      this.els.locationIcon.textContent = def.icon || '🗺️';
-      this.els.locationName.textContent = def.name;
-      this.els.btnFly.disabled = !def.allowFly;
-      this.els.btnFly.style.opacity = def.allowFly ? '1' : '0.45';
+    this.events.on('area:loaded', ({ def, districtId }) => {
+      this._applyDistrictLabel(def, districtId);
+      const canJump = def.allowJump !== false && def.allowFly !== false;
+      this.els.btnFly.disabled = !canJump;
+      this.els.btnFly.style.opacity = canJump ? '1' : '0.45';
       this.refreshHud();
+    });
+    this.events.on('player:districtEntered', ({ to }) => {
+      const curArea = this.registry.getArea(this.state.data.player.areaId);
+      if (curArea) {
+        this._applyDistrictLabel(curArea, to);
+      }
     });
     this.events.on('interaction:changed', ({ target }) => {
       if (!target || this.placement.isPlacing()) {
@@ -223,9 +257,27 @@ export class GameUI {
     });
   }
 
-  setFlyButtonState(isFlying) {
-    this.els.btnFly.classList.toggle('active', isFlying);
-    this.els.flyLabel.textContent = isFlying ? 'Land' : 'Fly';
+  _applyDistrictLabel(areaDef, districtId) {
+    const dist = areaDef?.districts?.[districtId];
+    if (dist) {
+      this.els.locationIcon.textContent = dist.icon || areaDef.icon || '🗺️';
+      this.els.locationName.textContent = dist.name || areaDef.name;
+    } else if (areaDef) {
+      this.els.locationIcon.textContent = areaDef.icon || '🗺️';
+      this.els.locationName.textContent = areaDef.name;
+    }
+  }
+
+  setFlyButtonState(modeOrFlying) {
+    let mode = modeOrFlying;
+    if (typeof modeOrFlying === 'boolean') {
+      mode = modeOrFlying ? 'HOVERING' : 'GROUNDED';
+    }
+    const isHovering = mode === 'HOVERING';
+    const isGliding = mode === 'GLIDING';
+    const isAirborne = mode === 'RISING' || mode === 'FALLING' || isGliding;
+    this.els.btnFly.classList.toggle('active', isHovering || isGliding);
+    this.els.flyLabel.textContent = isHovering ? 'Land' : isAirborne ? 'Glide' : 'Jump';
   }
 
   refreshHud() {
@@ -340,12 +392,14 @@ export class GameUI {
       this.registry.getAllNpcs().forEach((npc) => {
         const f = this.state.getFriendship(npc.id);
         const area = this.registry.getArea(npc.areaId);
+        const dist = area?.districts?.[npc.districtId];
+        const locLabel = dist ? `${dist.icon} ${dist.name}` : area ? `${area.icon} ${area.name}` : npc.areaId;
         const card = document.createElement('div');
         card.className = 'friend-card';
         card.innerHTML = `
           <strong>${npc.name}</strong>
           <span class="friend-hearts">Lv.${f.level} ${'♥'.repeat(f.level)}${'♡'.repeat(5 - f.level)}</span>
-          <span class="friend-loc">${area ? `${area.icon} ${area.name}` : npc.areaId}</span>
+          <span class="friend-loc">${locLabel}</span>
         `;
         fGrid.append(card);
       });
@@ -468,13 +522,41 @@ export class GameUI {
 
     if (kind === 'map') {
       this.els.modalTitle.textContent = 'Island Map & Activities';
-      this.els.modalSubtitle.textContent = 'Fast travel between cozy areas or jump into a hangout activity!';
+      this.els.modalSubtitle.textContent = 'Walk freely across all four districts or fast-travel to any landmark!';
 
       const list = document.createElement('div');
       list.className = 'stack-list';
 
+      const curAreaId = this.state.data.player.areaId;
+      const curDistrictId = this.state.data.player.districtId || curAreaId;
+
       this.registry.getAllAreas().forEach((area) => {
-        const isHere = this.state.data.player.areaId === area.id;
+        if (Array.isArray(area.exploreDestinations) && area.exploreDestinations.length > 0) {
+          area.exploreDestinations.forEach((dest) => {
+            const isHere = curAreaId === dest.areaId && curDistrictId === dest.districtId;
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = `map-card${isHere ? ' current' : ''}`;
+            btn.dataset.destId = dest.id;
+            btn.dataset.areaId = dest.areaId;
+            btn.innerHTML = `
+              <span class="map-icon">${dest.icon || '🏝️'}</span>
+              <div class="map-info">
+                <strong>${dest.name} ${isHere ? '(Here)' : ''}</strong>
+                <span>${dest.subtitle || ''}</span>
+              </div>
+              <span class="map-go">${isHere ? '✓' : 'Go →'}</span>
+            `;
+            btn.addEventListener('click', () => {
+              this.closeModal();
+              this.events.emit('area:requestTravel', { areaId: dest.areaId, spawnId: dest.spawnId || 'default' });
+            });
+            list.append(btn);
+          });
+          return;
+        }
+
+        const isHere = curAreaId === area.id;
         const npcsHere = this.registry
           .getAllNpcs()
           .filter((n) => n.areaId === area.id)
@@ -482,6 +564,7 @@ export class GameUI {
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.className = `map-card${isHere ? ' current' : ''}`;
+        btn.dataset.areaId = area.id;
         btn.innerHTML = `
           <span class="map-icon">${area.icon || '🏝️'}</span>
           <div class="map-info">

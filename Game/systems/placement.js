@@ -1,4 +1,6 @@
 import * as THREE from '../../web_character_viewer/vendor/three.module.js';
+import { resolveSizingSpec } from '../core/sizing.js';
+import { disposeObjectTree } from '../world/disposal.js';
 
 /**
  * PlacementSystem — lets players place, rotate, and pick up unlocked HKIA / procedural
@@ -50,8 +52,12 @@ export class PlacementSystem {
     this.previewGroup.visible = true;
 
     const propSlug = itemDef.propSlug || itemId;
+    const sizing = resolveSizingSpec(propSlug, {
+      sizing: itemDef.sizing,
+      targetHeight: itemDef.targetHeight,
+    });
     const model = await this.assets.createPropInstance(propSlug, {
-      targetHeight: itemDef.targetHeight || null,
+      sizing,
       scale: itemDef.worldScale || 1.0,
     });
     // Soft translucent ghost look for placement preview
@@ -113,6 +119,7 @@ export class PlacementSystem {
   cancel() {
     if (this._previewModel) {
       this.previewGroup.remove(this._previewModel);
+      disposeObjectTree(this._previewModel);
       this._previewModel = null;
     }
     this.previewGroup.visible = false;

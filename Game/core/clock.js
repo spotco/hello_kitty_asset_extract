@@ -1,7 +1,125 @@
 /**
- * Cozy GameClock with time-of-day lighting phases, daily rollover events,
+ * Cozy GameClock with coordinated sky/horizon/fog/water/lighting palettes
+ * across Morning, Day, Golden, and Starlight phases (WORLD_AND_GAME_DESIGN.md Section 3.6),
+ * smooth 20-in-game-minute transitions around phase boundaries, daily rollover events,
  * and optional real-time vs gentle accelerated cozy clock.
  */
+
+const PHASE_PALETTES = {
+  morning: {
+    sky: 0x9fddef,
+    skyTop: 0x9fddef,
+    horizon: 0xfff1d9,
+    fog: 0xd9eee9,
+    waterBase: 0x70c9ce,
+    sun: 0xfff0d0,
+    hemiSky: 0xf7fbff,
+    hemiGround: 0x98d486,
+    hemiInt: 1.42,
+    sunInt: 1.85,
+    rimInt: 0.42,
+    fogNear: 24,
+    fogFar: 66,
+    lanternGlow: 0.16,
+    sunDir: [16, 17, 10],
+  },
+  day: {
+    sky: 0x84d7f4,
+    skyTop: 0x84d7f4,
+    horizon: 0xe6faf5,
+    fog: 0xc9edec,
+    waterBase: 0x49c7ce,
+    sun: 0xfff1d6,
+    hemiSky: 0xf6fcff,
+    hemiGround: 0x96cf82,
+    hemiInt: 1.48,
+    sunInt: 2.10,
+    rimInt: 0.38,
+    fogNear: 30,
+    fogFar: 78,
+    lanternGlow: 0.06,
+    sunDir: [12, 22, 14],
+  },
+  golden: {
+    sky: 0xf7a78e,
+    skyTop: 0xf7a78e,
+    horizon: 0xffe0b2,
+    fog: 0xf5d4b5,
+    waterBase: 0x75b6ba,
+    sun: 0xffcc96,
+    hemiSky: 0xffe6d4,
+    hemiGround: 0xb09678,
+    hemiInt: 1.32,
+    sunInt: 1.65,
+    rimInt: 0.58,
+    fogNear: 23,
+    fogFar: 62,
+    lanternGlow: 0.72,
+    sunDir: [-18, 12, 13],
+  },
+  starlight: {
+    sky: 0x354374,
+    skyTop: 0x354374,
+    horizon: 0x9c91ca,
+    fog: 0x777eab,
+    waterBase: 0x4774a3,
+    sun: 0xccd8ff,
+    hemiSky: 0x8995ce,
+    hemiGround: 0x525a82,
+    hemiInt: 1.08,
+    sunInt: 0.72,
+    rimInt: 0.52,
+    fogNear: 18,
+    fogFar: 52,
+    lanternGlow: 1.0,
+    sunDir: [-11, 18, -12],
+  },
+};
+
+function lerpNum(a, b, t) {
+  return a + (b - a) * t;
+}
+
+function lerpColorHex(hexA, hexB, t) {
+  const rA = (hexA >> 16) & 255;
+  const gA = (hexA >> 8) & 255;
+  const bA = hexA & 255;
+  const rB = (hexB >> 16) & 255;
+  const gB = (hexB >> 8) & 255;
+  const bB = hexB & 255;
+  const r = Math.round(lerpNum(rA, rB, t));
+  const g = Math.round(lerpNum(gA, gB, t));
+  const b = Math.round(lerpNum(bA, bB, t));
+  return (r << 16) | (g << 8) | b;
+}
+
+function blendPalettes(a, b, t) {
+  if (t <= 0) return { ...a, sunDir: a.sunDir.slice() };
+  if (t >= 1) return { ...b, sunDir: b.sunDir.slice() };
+  const s = t * t * (3 - 2 * t);
+  return {
+    sky: lerpColorHex(a.sky, b.sky, s),
+    skyTop: lerpColorHex(a.skyTop, b.skyTop, s),
+    horizon: lerpColorHex(a.horizon, b.horizon, s),
+    fog: lerpColorHex(a.fog, b.fog, s),
+    waterBase: lerpColorHex(a.waterBase, b.waterBase, s),
+    sun: lerpColorHex(a.sun, b.sun, s),
+    hemiSky: lerpColorHex(a.hemiSky, b.hemiSky, s),
+    hemiGround: lerpColorHex(a.hemiGround, b.hemiGround, s),
+    hemiInt: lerpNum(a.hemiInt, b.hemiInt, s),
+    sunInt: lerpNum(a.sunInt, b.sunInt, s),
+    rimInt: lerpNum(a.rimInt, b.rimInt, s),
+    fogNear: lerpNum(a.fogNear, b.fogNear, s),
+    fogFar: lerpNum(a.fogFar, b.fogFar, s),
+    lanternGlow: lerpNum(a.lanternGlow, b.lanternGlow, s),
+    sunDir: [
+      lerpNum(a.sunDir[0], b.sunDir[0], s),
+      lerpNum(a.sunDir[1], b.sunDir[1], s),
+      lerpNum(a.sunDir[2], b.sunDir[2], s),
+    ],
+  };
+}
+
 export class GameClock {
   constructor(saveData, events) {
     this.data = saveData;
@@ -42,21 +160,26 @@ export class GameClock {
   }
 
   /**
-   * Soft pastel lighting preset for each time-of-day phase (keeps the island cozy and bright even at starlight!).
+   * Coordinated sky, fog, water, and light palette with smooth 20-minute boundary blends.
    */
   getLightingPalette() {
+    const m = ((this.minutesOfDay % 1440) + 1440) % 1440;
+    const halfBlend = 10; // ±10 in-game minutes around each boundary (20 min total blend)
+    const boundaries = [
+      { at: 6 * 60, from: 'starlight', to: 'morning' },
+      { at: 11 * 60, from: 'morning', to: 'day' },
+      { at: 17 * 60, from: 'day', to: 'golden' },
+      { at: 20.5 * 60, from: 'golden', to: 'starlight' },
+    ];
+    for (const b of boundaries) {
+      if (m >= b.at - halfBlend && m <= b.at + halfBlend) {
+        const t = (m - (b.at - halfBlend)) / (halfBlend * 2);
+        return blendPalettes(PHASE_PALETTES[b.from], PHASE_PALETTES[b.to], t);
+      }
+    }
     const phase = this.getPhase();
-    if (phase === 'morning') {
-      return { sky: 0xc8f0ff, fog: 0xd4f4ff, sun: 0xfff5dc, sunInt: 1.28, hemiSky: 0xfff8f0, hemiInt: 1.32 };
-    }
-    if (phase === 'golden') {
-      return { sky: 0xffd5b8, fog: 0xffdfc8, sun: 0xffc688, sunInt: 1.22, hemiSky: 0xffe8d6, hemiInt: 1.2 };
-    }
-    if (phase === 'starlight') {
-      return { sky: 0x5c72b8, fog: 0x6e84c6, sun: 0xcad8ff, sunInt: 0.92, hemiSky: 0x9cb4f0, hemiInt: 1.05 };
-    }
-    // Sunny pastel day (default Cloudberry Cove aesthetic!)
-    return { sky: 0xbcebfa, fog: 0xc4eefb, sun: 0xfff7e6, sunInt: 1.35, hemiSky: 0xf6fcff, hemiInt: 1.38 };
+    const pal = PHASE_PALETTES[phase] || PHASE_PALETTES.day;
+    return { ...pal, sunDir: pal.sunDir.slice() };
   }
 
   advanceMinutes(deltaMinutes) {
@@ -117,10 +240,6 @@ export class GameClock {
     return `${y}-${m}-${d}`;
   }
 
-  /**
-   * Check real-time calendar date rollover (fixes realtime-mode daily respawn & NPC chat reset).
-   * Returns true if a new calendar day was triggered.
-   */
   checkRealtimeRollover(nowDate = new Date()) {
     if (this.data.clock.mode !== 'realtime') return false;
     const todayKey = GameClock.formatLocalDateKey(nowDate);
@@ -152,7 +271,6 @@ export class GameClock {
       }
       return;
     }
-    // Gentle 1 in-game minute per 3 real seconds (relaxing 72-minute full day)
     this._accumSec += dt;
     if (this._accumSec >= 3.0) {
       const mins = Math.floor(this._accumSec / 3.0);

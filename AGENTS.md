@@ -69,14 +69,15 @@ UnityPy.config.FALLBACK_UNITY_VERSION = "6000.0.78f1"
 - Keep `extract_character_glb.py` self-contained: PNG textures are both saved to `extracted/characters/<slug>/textures/` and embedded as GLB `bufferView` images (`mimeType: "image/png"`).
 - In Three.js, transparent face-plate materials use `depthWrite = false`, `polygonOffset`, and `renderOrder = 2` to prevent z-fighting against head geometry; `SkinnedMesh.frustumCulled = false` prevents culling during wide animations.
 
-### 7. Environmental Asset Catalog & Cozy Island Creator Scaffolding (`Game/`, `scripts/asset_catalog.py`, `tools/`, `tests/`)
+### 7. Environmental Asset Catalog & Cozy Island v1 Architecture (`Game/`, `scripts/asset_catalog.py`, `tools/`, `tests/`)
 - `scripts/asset_catalog.py` indexes **3,911 local HKIA environmental/prop bundles** (furniture, vegetation, structures, pickups, decor, scenery) into gitignored `reports/env_asset_catalog.json` (~1.0s full / ~0.3s incremental) with CLI `index`, `search`, `extract`, `stats` and a local visual gallery at `/web_character_viewer/catalog.html` (`GET /api/catalog`, `POST /api/extract_prop`).
 - `scripts/extract_prop_glb.py` extracts world-space prop GLBs with exact `dimensions` (`width`, `height`, `depth`) and bundled `animationClips` metadata; `tools/render_prop_thumbs.mjs` renders `256×256` WebGL preview thumbnails into gitignored `extracted/props/<slug>/thumb.png`.
-- **Opaque URP `_BaseColor.a == 0` fix**: `register_material()` in `scripts/extract_character_glb.py` now ignores `_BaseColor.a < 0.95` when `_Surface == 0.0` (opaque), fixing props like `l_decor_cinnamoroll_armchair` whose opaque shader stores alpha `0.0`.
-- **Game creator tooling & playtest suite** (see `Game/ARCHITECTURE.md` & `Game/ui/STYLE_GUIDE.md` for full playbook):
-  - `npm test` — 14 Node unit tests (core simulation, content validation, save migrations, corruption/future-version recovery, real-time daily rollover, dormant feature-pack continuity).
-  - `npm run test:validate` — CLI content registry & reachability validator (`tools/validate_content.mjs`).
-  - `npm run test:browser` — Automated Playwright gameplay smoke tests (`tests/browser_smoke.mjs`) across Desktop (`1280×800`), Mobile/Touch (`390×844`), Procedural Fallback (`?fallback=1`), Ordinary-Play Debug Gating, Feature-Pack Toggle, and Asset Catalog.
+- **Opaque URP `_BaseColor.a == 0` fix**: `register_material()` in `scripts/extract_character_glb.py` ignores `_BaseColor.a < 0.95` when `_Surface == 0.0` (opaque), fixing props like `l_decor_cinnamoroll_armchair` whose opaque shader stores alpha `0.0`.
+- **Cozy Island v1 World & Core Feel** (see `Game/WORLD_AND_GAME_DESIGN.md` & `Game/ARCHITECTURE.md` for full contracts, 6 future-agent lanes, and anti-convergence rubric):
+  - Pure-JS zero-DOM simulation modules (`Game/core/locomotion.js`, `collision.js`, `terrain.js`, `plots.js`, `sizing.js`) drive a unified 4-district handcrafted island (`cloudberry_cove`, `blossom_garden`, `cloudrest_heights`, `starlight_beach`) + `cottage_interior`, with fixed-step (`1/120s`) walk/jog/jump/glide/hover controls, multi-primitive sliding collision, explicit asset sizing modes, Named Expansion Plot claiming (`cove.music_nook`, `garden.picnic`, `heights.stargazer`, `beach.shell_stage`), CozyCameraRig with per-instance occlusion fading & portrait adaptation, and scoped GPU resource disposal.
+  - `npm test` — 37 Node unit tests (locomotion physics, collision fixtures, terrain/bridge/plot/pickup-scale invariants, content validation, save migrations & save-reference identity, realtime rollover, dormant feature-pack continuity).
+  - `npm run test:validate` — CLI content registry, Named Expansion Plot, and 0.20m spatial walkability BFS validator (`tools/validate_content.mjs`) with packs enabled and disabled.
+  - `npm run test:browser` — Real-input Playwright acceptance suite (`tests/browser_smoke.mjs`) across Desktop (`1280×800`), Mobile/Touch multitouch (`390×844`), 20-cycle GPU resource disposal, Procedural Fallback (`?fallback=1`), Ordinary-Play Debug Gating, Feature-Pack Toggle, and Asset Catalog.
   - `npm run screenshots` — Standardized screenshot capture (`tools/capture_screenshots.mjs`) into gitignored `reports/screenshots/` supporting `--mode local|fallback` and `--compare <baselineDir>`.
 
 ---

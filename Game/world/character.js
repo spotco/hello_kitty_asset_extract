@@ -1,5 +1,11 @@
 import * as THREE from '../../web_character_viewer/vendor/three.module.js';
 import { GLTFLoader } from '../../web_character_viewer/vendor/GLTFLoader.js';
+import {
+  LOCOMOTION_CONFIG,
+  advanceLocomotionFrame,
+  createLocomotionState,
+} from '../core/locomotion.js';
+import { disposeObjectTree } from './disposal.js';
 
 const EMOTE_REGEX = /_Emote([A-Za-z0-9]+)$/;
 
@@ -53,6 +59,7 @@ class ParticleSystem {
   }
 
   spawnPuff(x, y, z, color = 0xffffff, scale = 1.0) {
+    if (this.particles.length > 32) return;
     const mat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.72, depthWrite: false });
     const mesh = new THREE.Mesh(this.puffGeo, mat);
     mesh.position.set(x, y + 0.08, z);
@@ -71,6 +78,7 @@ class ParticleSystem {
   }
 
   spawnSparkle(x, y, z, color = 0xffc4e1, scale = 1.0) {
+    if (this.particles.length > 40) return;
     const mat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.92, depthWrite: false });
     const mesh = new THREE.Mesh(this.starGeo, mat);
     mesh.position.set(x, y, z);
@@ -90,14 +98,14 @@ class ParticleSystem {
 
   spawnOutfitBurst(x, y, z) {
     const colors = [0xffa9cf, 0x9ce2ff, 0xffe885, 0xffffff];
-    for (let i = 0; i < 16; i++) {
-      const a = (i / 16) * Math.PI * 2;
+    for (let i = 0; i < 14; i++) {
+      const a = (i / 14) * Math.PI * 2;
       this.spawnSparkle(
         x + Math.cos(a) * 0.45,
         y + 0.45 + Math.random() * 0.7,
         z + Math.sin(a) * 0.45,
         colors[i % colors.length],
-        1.15,
+        1.1,
       );
     }
   }
@@ -124,24 +132,25 @@ class ParticleSystem {
 }
 
 export class CinnamorollController {
-  constructor(scene, shadowTex) {
+  constructor(scene, shadowTex, { events = null } = {}) {
     this.scene = scene;
+    this.events = events;
     this.loader = new GLTFLoader();
     this.particles = new ParticleSystem(scene);
 
     this.root = new THREE.Group();
-    this.root.position.set(0, 0, 0.35);
+    this.root.position.set(0, 1.6, 4.0);
     this.scene.add(this.root);
 
     this.visualHolder = new THREE.Group();
     this.root.add(this.visualHolder);
 
     this.shadowBlob = new THREE.Mesh(
-      new THREE.PlaneGeometry(1.42, 1.42),
+      new THREE.PlaneGeometry(1.18, 1.18),
       new THREE.MeshBasicMaterial({ map: shadowTex, transparent: true, depthWrite: false }),
     );
     this.shadowBlob.rotation.x = -Math.PI / 2;
-    this.shadowBlob.position.y = 0.03;
+    this.shadowBlob.position.y = 0.015;
     this.root.add(this.shadowBlob);
 
     this.model = null;
@@ -152,26 +161,58 @@ export class CinnamorollController {
     this.currentEmote = 'EmoteA';
     this.isLoadingOutfit = false;
 
+    // Authoritative fixed-timestep locomotion state
+    this.loco = createLocomotionState({ x: 0, y: 1.6, z: 4.0, yaw: 0 });
     this.yaw = 0;
     this.speed = 0;
-    this.walkSpeed = 3.35;
-    this.jogSpeed = 5.45;
-    this.flySpeed = 6.4;
-    this.isFlying = false;
-    this.hoverHeight = 0;
+    this.hoverHeight = 0; // height above local ground (used by activities & HUD)
     this.stepTimer = 0;
+
+    // Procedural animation springs on visualHolder ONLY (never affects authoritative physics)
+    this._scaleY = 1.0;
+    this._targetScaleY = 1.0;
+    this._takeoffSquashTimer = 0;
+    this._landSquashTimer = 0;
+    this._landSquashAmount = 0;
+    this._visualPitch = 0;
+    this._visualBank = 0;
+    this._prevYawForBank = 0;
+    this.reducedMotion = false;
 
     this.actionAnim = null;
     this.actionTimeLeft = 0;
+    this._queuedJumpPress = false;
+  }
+
+  get isFlying() {
+    return this.loco.mode === 'HOVERING';
+  }
+
+  get locomotionMode() {
+    return this.loco.mode;
   }
 
   setPosition(x, y, z, yaw = null) {
-    this.root.position.set(x, y, z);
-    if (yaw !== null) {
-      this.yaw = yaw;
-      this.visualHolder.rotation.y = yaw;
-    }
+    const safeY = Number.isFinite(y) ? y : 0;
+    const nextYaw = yaw !== null ? yaw : this.yaw;
+    this.loco = createLocomotionState({
+      x,
+      y: safeY,
+      z,
+      yaw: nextYaw,
+      mode: 'GROUNDED',
+      surfaceType: this.loco.surfaceType,
+      districtId: this.loco.districtId,
+    });
+    this.root.position.set(x, safeY, z);
+    this.yaw = nextYaw;
+    this._prevYawForBank = nextYaw;
+    this.visualHolder.position.set(0, 0, 0);
+    this.visualHolder.rotation.set(0, nextYaw, 0);
+    this.visualHolder.scale.set(1, 1, 1);
     this.speed = 0;
+    this.hoverHeight = 0;
+    this._queuedJumpPress = false;
   }
 
   async loadOutfit(glbUrl, outfitId = 'default', { burst = false } = {}) {
@@ -183,9 +224,11 @@ export class CinnamorollController {
 
       if (this.model) {
         this.visualHolder.remove(this.model);
-      }
-      if (this.mixer) {
-        this.mixer.stopAllAction();
+        if (this.mixer) {
+          this.mixer.stopAllAction();
+          this.mixer.uncacheRoot(this.model);
+        }
+        disposeObjectTree(this.model, { includeShared: false });
       }
 
       const model = gltf.scene;
@@ -209,7 +252,7 @@ export class CinnamorollController {
       if (burst) {
         this.particles.spawnOutfitBurst(
           this.root.position.x,
-          this.root.position.y + this.hoverHeight,
+          this.root.position.y + 0.2,
           this.root.position.z,
         );
       }
@@ -224,13 +267,21 @@ export class CinnamorollController {
     if (this.model) applyEmoteToRoot(this.model, emoteName);
   }
 
+  /**
+   * Direct flight mode setter (used on restore from save or indoor enforcement).
+   */
   toggleFly(forceState = null, { allowFly = true } = {}) {
     const next = forceState !== null ? Boolean(forceState) : !this.isFlying;
-    this.isFlying = allowFly ? next : false;
+    const enabled = allowFly ? next : false;
     this.actionAnim = null;
     this.actionTimeLeft = 0;
-    if (this.isFlying) {
+    if (enabled) {
+      this.loco.mode = 'HOVERING';
+      this.loco.vy = 0;
       this.particles.spawnOutfitBurst(this.root.position.x, this.root.position.y + 0.3, this.root.position.z);
+    } else if (this.loco.mode === 'HOVERING') {
+      this.loco.mode = 'FALLING';
+      this.loco.vy = 0;
     }
     return this.isFlying;
   }
@@ -239,12 +290,12 @@ export class CinnamorollController {
     if (!this.actions.has(clipName)) return false;
     this.actionAnim = clipName;
     this.actionTimeLeft = durationSec;
-    this.playStateClip(clipName, 0.16);
+    this.playStateClip(clipName, 0.14);
     if (tempEmote && this.model) applyEmoteToRoot(this.model, tempEmote);
     return true;
   }
 
-  playStateClip(preferredName, fadeSec = 0.18, timeScale = 1.0) {
+  playStateClip(preferredName, fadeSec = 0.12, timeScale = 1.0) {
     if (!this.mixer || this.actions.size === 0) return;
 
     let targetName = preferredName;
@@ -286,74 +337,134 @@ export class CinnamorollController {
     this.activeActionName = targetName;
   }
 
-  update(dt, elapsed, inputVec, isSprinting, areaEnv) {
-    const moveMag = Math.min(1, Math.hypot(inputVec.x, inputVec.z));
-    const isMoving = moveMag > 0.04;
+  /**
+   * Queue an edge-triggered jump/glide/hover/land button press so no press is lost on sub-8ms frames.
+   */
+  queueJumpPress() {
+    this._queuedJumpPress = true;
+  }
 
-    if (isMoving) {
-      if (this.actionAnim) {
-        this.actionAnim = null;
-        this.actionTimeLeft = 0;
-        if (this.model) applyEmoteToRoot(this.model, this.currentEmote);
-      }
+  update(dt, elapsed, inputState, areaEnv) {
+    const moveX = Number(inputState?.moveX) || 0;
+    const moveZ = Number(inputState?.moveZ) || 0;
+    const isMovingInput = Math.hypot(moveX, moveZ) > 0.04;
+    const jumpPressed = Boolean(inputState?.jumpPressed) || this._queuedJumpPress;
+    this._queuedJumpPress = false;
 
-      const maxSpd = this.isFlying ? this.flySpeed : isSprinting ? this.jogSpeed : this.walkSpeed;
-      const targetSpeed = maxSpd * moveMag;
-      this.speed += (targetSpeed - this.speed) * Math.min(1, dt * 12);
-
-      const nx = inputVec.x / Math.max(moveMag, 1e-4);
-      const nz = inputVec.z / Math.max(moveMag, 1e-4);
-      let nextX = this.root.position.x + nx * this.speed * dt;
-      let nextZ = this.root.position.z + nz * this.speed * dt;
-
-      // Area-defined walkable clamp (island + pier, rectangular interior room, crescent beach)
-      if (areaEnv && typeof areaEnv.clampPosition === 'function') {
-        const clamped = areaEnv.clampPosition(nextX, nextZ, this.isFlying);
-        nextX = clamped.x;
-        nextZ = clamped.z;
-      }
-
-      // Circular colliders
-      const colliders = areaEnv?.colliders || [];
-      const playerRadius = 0.54;
-      for (const c of colliders) {
-        if (this.isFlying && !c.blocksFlight) continue;
-        const dx = nextX - c.x;
-        const dz = nextZ - c.z;
-        const d = Math.hypot(dx, dz);
-        const minD = c.r + playerRadius;
-        if (d < minD && d > 1e-5) {
-          const push = (minD - d) / d;
-          nextX += dx * push;
-          nextZ += dz * push;
-        }
-      }
-
-      this.root.position.x = nextX;
-      this.root.position.z = nextZ;
-
-      const targetYaw = Math.atan2(nx, nz);
-      const deltaYaw = shortestAngleDelta(this.yaw, targetYaw);
-      this.yaw += deltaYaw * Math.min(1, dt * 12);
-
-      const targetBank = this.isFlying ? THREE.MathUtils.clamp(-deltaYaw * 0.28, -0.25, 0.25) : 0;
-      this.visualHolder.rotation.z += (targetBank - this.visualHolder.rotation.z) * Math.min(1, dt * 8);
-    } else {
-      this.speed += (0 - this.speed) * Math.min(1, dt * 14);
-      this.visualHolder.rotation.z += (0 - this.visualHolder.rotation.z) * Math.min(1, dt * 8);
+    if (isMovingInput && this.actionAnim) {
+      this.actionAnim = null;
+      this.actionTimeLeft = 0;
+      if (this.model) applyEmoteToRoot(this.model, this.currentEmote);
     }
 
-    const groundY = areaEnv && areaEnv.getGroundHeight ? areaEnv.getGroundHeight(this.root.position.x, this.root.position.z) : 0;
-    const targetHover = this.isFlying ? 0.68 + Math.sin(elapsed * 3.2) * 0.12 : 0.0;
-    this.hoverHeight += (targetHover - this.hoverHeight) * Math.min(1, dt * 7);
+    const res = advanceLocomotionFrame(
+      this.loco,
+      {
+        moveX,
+        moveZ,
+        jog: Boolean(inputState?.jog),
+        jumpPressed,
+        jumpHeld: Boolean(inputState?.jumpHeld),
+        allowJump: inputState?.allowJump !== false,
+        allowFly: inputState?.allowFly !== false,
+      },
+      areaEnv,
+      dt,
+    );
 
-    this.root.position.y = groundY;
-    this.visualHolder.position.y = this.hoverHeight;
-    this.visualHolder.rotation.y = this.yaw;
+    if (res.unconsumedJumpPress) {
+      this._queuedJumpPress = true;
+    }
 
-    const shadowScale = Math.max(0.55, 1.0 - this.hoverHeight * 0.35);
+    // Handle discrete locomotion events (procedural squash/stretch + particles + EventBus)
+    for (const ev of res.events) {
+      if (ev.type === 'jumpStarted') {
+        this._takeoffSquashTimer = 0.06;
+        this.particles.spawnPuff(ev.x, ev.y, ev.z, 0xfffaf2, 1.0);
+      } else if (ev.type === 'flightStarted') {
+        this.particles.spawnOutfitBurst(ev.x, ev.y + 0.3, ev.z);
+      } else if (ev.type === 'landed') {
+        const comp = Math.min(0.07, (ev.impactSpeed || 0) * 0.009);
+        if (comp > 0.01) {
+          this._landSquashAmount = comp;
+          this._landSquashTimer = 0.11;
+          this.particles.spawnPuff(ev.x, ev.y, ev.z, 0xfff5e8, 0.9);
+        }
+      }
+      if (this.events) {
+        this.events.emit(`player:${ev.type}`, ev);
+      }
+    }
+
+    // Authoritative interpolated physics transform
+    const interp = res.interpolated;
+    this.root.position.set(interp.x, interp.y, interp.z);
+    this.yaw = interp.yaw;
+    this.speed = Math.hypot(this.loco.vx, this.loco.vz);
+
+    const rawGroundY = areaEnv && areaEnv.getGroundHeight ? areaEnv.getGroundHeight(interp.x, interp.z) : 0;
+    const groundY = Number.isFinite(rawGroundY) ? rawGroundY : interp.y;
+    this.hoverHeight = Math.max(0, interp.y - groundY);
+
+    // Shadow stays grounded 0.015m above terrain beneath player and scales gently with altitude
+    this.shadowBlob.position.y = groundY - interp.y + 0.015;
+    const shadowScale = Math.max(0.5, 1.0 - this.hoverHeight * 0.30);
     this.shadowBlob.scale.setScalar(shadowScale);
 
+    // --- Restrained procedural animation on visualHolder ONLY (Section 1.5) ---
+    const mode = this.loco.mode;
+
+    // Hover bob `sin(t * 3.2) * 0.08` on visualHolder only
+    const bobOffset = !this.reducedMotion && mode === 'HOVERING' ? Math.sin(elapsed * 3.2) * 0.08 : 0;
+    this.visualHolder.position.y = bobOffset;
+
+    // Squash / stretch
+    let targetSy = 1.0;
+    if (!this.reducedMotion) {
+      if (this._takeoffSquashTimer > 0) {
+        this._takeoffSquashTimer = Math.max(0, this._takeoffSquashTimer - dt);
+        targetSy = 0.95;
+      } else if (mode === 'RISING') {
+        const ascentFrac = Math.max(0, Math.min(1, this.loco.vy / LOCOMOTION_CONFIG.JUMP_IMPULSE));
+        targetSy = 1.0 + 0.04 * ascentFrac;
+      } else if (this._landSquashTimer > 0) {
+        this._landSquashTimer = Math.max(0, this._landSquashTimer - dt);
+        targetSy = 1.0 - this._landSquashAmount * (this._landSquashTimer / 0.11);
+      }
+    }
+    this._scaleY += (targetSy - this._scaleY) * Math.min(1, dt * 22);
+    const invXz = 1 / Math.sqrt(Math.max(0.85, this._scaleY));
+    this.visualHolder.scale.set(invXz, this._scaleY, invXz);
+
+    // Forward pitch (glide up to 9 deg, rising anticipation 4 deg)
+    let targetPitch = 0;
+    if (!this.reducedMotion) {
+      if (mode === 'GLIDING') {
+        targetPitch = (9 * Math.PI) / 180;
+      } else if (mode === 'RISING') {
+        targetPitch = -(4 * Math.PI) / 180;
+      } else if (mode === 'HOVERING' && this.speed > 0.5) {
+        targetPitch = Math.min((6 * Math.PI) / 180, (this.speed / LOCOMOTION_CONFIG.FLY_SPEED) * ((6 * Math.PI) / 180));
+      }
+    }
+    this._visualPitch += (targetPitch - this._visualPitch) * Math.min(1, dt * 10);
+
+    // Flight turn bank (up to 7 deg)
+    const yawRate = dt > 1e-4 ? shortestAngleDelta(this._prevYawForBank, this.yaw) / dt : 0;
+    this._prevYawForBank = this.yaw;
+    const maxBank = (7 * Math.PI) / 180;
+    const targetBank =
+      !this.reducedMotion && (mode === 'HOVERING' || mode === 'GLIDING')
+        ? THREE.MathUtils.clamp(-yawRate * 0.06, -maxBank, maxBank)
+        : 0;
+    this._visualBank += (targetBank - this._visualBank) * Math.min(1, dt * 10);
+
+    this.visualHolder.rotation.order = 'YXZ';
+    this.visualHolder.rotation.y = this.yaw;
+    this.visualHolder.rotation.x = this._visualPitch;
+    this.visualHolder.rotation.z = this._visualBank;
+
+    // Action emote timer
     if (this.actionAnim) {
       this.actionTimeLeft -= dt;
       if (this.actionTimeLeft <= 0) {
@@ -362,42 +473,48 @@ export class CinnamorollController {
       }
     }
 
+    // Verified clip selection (Section 1.5, 120ms ground crossfade, 90-160ms air crossfade)
     if (!this.actionAnim) {
-      if (this.isFlying) {
-        if (this.speed > 4.6) this.playStateClip('Cinnamoroll_FastFly', 0.18, 1.15);
-        else if (this.speed > 0.45) this.playStateClip('Cinnamoroll_FlySlow', 0.2, 1.2);
-        else this.playStateClip('Cinnamoroll_FloatIdle', 0.22, 1.0);
+      if (mode === 'HOVERING') {
+        if (this.speed > 4.6) this.playStateClip('Cinnamoroll_FastFly', 0.14, 1.15);
+        else if (this.speed > 0.45) this.playStateClip('Cinnamoroll_FlySlow', 0.14, 1.18);
+        else this.playStateClip('Cinnamoroll_FloatIdle', 0.16, 1.0);
+      } else if (mode === 'GLIDING') {
+        this.playStateClip('Cinnamoroll_FlySlow', 0.11, 1.05);
+      } else if (mode === 'RISING' || mode === 'FALLING') {
+        this.playStateClip('Cinnamoroll_FloatIdle', 0.10, 1.0);
       } else if (this.speed > 3.9) {
-        this.playStateClip('Jog', 0.14, 1.08);
+        this.playStateClip('Jog', 0.12, 1.06);
       } else if (this.speed > 0.35) {
-        this.playStateClip('Walk', 0.16, Math.max(0.85, this.speed / 2.6));
+        this.playStateClip('Walk', 0.12, Math.max(0.85, this.speed / 2.6));
       } else {
-        this.playStateClip('Cinnamoroll_Idle', 0.2, 1.0);
+        this.playStateClip('Cinnamoroll_Idle', 0.14, 1.0);
       }
     }
 
-    if (this.speed > 0.6) {
-      this.stepTimer += dt * (this.isFlying ? 6.5 : this.speed * 1.45);
+    // Footstep puffs & flight sparkles
+    if (this.speed > 0.65 && (mode === 'GROUNDED' || mode === 'HOVERING' || mode === 'GLIDING')) {
+      this.stepTimer += dt * (mode !== 'GROUNDED' ? 5.2 : this.speed * 1.4);
       if (this.stepTimer >= 1.0) {
         this.stepTimer = 0;
         const backX = -Math.sin(this.yaw) * 0.32;
         const backZ = -Math.cos(this.yaw) * 0.32;
-        if (this.isFlying) {
+        if (mode !== 'GROUNDED') {
           const colors = [0xffb8db, 0xa8e6ff, 0xfff0a0];
           this.particles.spawnSparkle(
-            this.root.position.x + backX + (Math.random() - 0.5) * 0.35,
-            this.root.position.y + this.hoverHeight + 0.35,
-            this.root.position.z + backZ + (Math.random() - 0.5) * 0.35,
+            interp.x + backX + (Math.random() - 0.5) * 0.32,
+            interp.y + 0.32,
+            interp.z + backZ + (Math.random() - 0.5) * 0.32,
             colors[Math.floor(Math.random() * colors.length)],
-            0.78,
+            0.72,
           );
         } else {
           this.particles.spawnPuff(
-            this.root.position.x + backX + (Math.random() - 0.5) * 0.24,
+            interp.x + backX + (Math.random() - 0.5) * 0.22,
             groundY,
-            this.root.position.z + backZ + (Math.random() - 0.5) * 0.24,
-            0xfffaf0,
-            isSprinting ? 1.1 : 0.82,
+            interp.z + backZ + (Math.random() - 0.5) * 0.22,
+            this.loco.surfaceType === 'sand' ? 0xffecc8 : 0xfffaf0,
+            this.speed > 4.0 ? 1.05 : 0.78,
           );
         }
       }
@@ -409,11 +526,11 @@ export class CinnamorollController {
 }
 
 /**
- * Data-driven NpcActor with floating pastel quest beacon (! available / ? ready)
- * and proximity greeting behavior.
+ * Data-driven NpcActor with floating pastel quest beacon (! available / ? ready),
+ * varied idle phases, proximity greeting, and clean mixer disposal.
  */
 export class NpcActor {
-  constructor(parentGroup, shadowTex, def, groundY = 0) {
+  constructor(parentGroup, shadowTex, def, groundY = 0, { isCancelled = null } = {}) {
     this.def = def;
     this.baseYaw = def.baseYaw || 0;
     this.yaw = this.baseYaw;
@@ -421,22 +538,24 @@ export class NpcActor {
     this.mixer = null;
     this.actions = new Map();
     this.activeClip = null;
+    this.model = null;
+    this._disposed = false;
+    this._phaseOffset = ((def.position[0] * 1.7 + def.position[1] * 2.3) % 6.28 + 6.28) % 6.28;
 
     this.root = new THREE.Group();
     this.root.position.set(def.position[0], groundY, def.position[1]);
     parentGroup.add(this.root);
 
     const shadow = new THREE.Mesh(
-      new THREE.PlaneGeometry(1.25, 1.25),
+      new THREE.PlaneGeometry(1.06, 1.06),
       new THREE.MeshBasicMaterial({ map: shadowTex, transparent: true, depthWrite: false }),
     );
     shadow.rotation.x = -Math.PI / 2;
-    shadow.position.y = 0.03;
+    shadow.position.y = 0.015;
     this.root.add(shadow);
 
-    // Floating quest indicator beacon above NPC head
     this.beacon = new THREE.Mesh(
-      new THREE.OctahedronGeometry(0.18, 0),
+      new THREE.OctahedronGeometry(0.17, 0),
       new THREE.MeshStandardMaterial({
         color: 0xffe066,
         emissive: 0xffc633,
@@ -453,6 +572,10 @@ export class NpcActor {
     loader.load(
       def.glbUrl,
       (gltf) => {
+        if (this._disposed || (typeof isCancelled === 'function' && isCancelled())) {
+          disposeObjectTree(gltf.scene, { includeShared: false });
+          return;
+        }
         const model = gltf.scene;
         model.scale.setScalar(def.scale || 1.25);
         prepareCharacterModel(model);
@@ -465,6 +588,8 @@ export class NpcActor {
           this.actions.set(clip.name, this.mixer.clipAction(clip));
         });
         this.playClip('Idle', 0);
+        // Varied starting idle phase so NPCs never move in robotic unison
+        if (this.mixer) this.mixer.update(this._phaseOffset * 0.25);
       },
       undefined,
       () => {},
@@ -472,7 +597,6 @@ export class NpcActor {
   }
 
   setQuestIndicator(mode) {
-    // mode: 'ready' (pink sparkle), 'available' (sunny gold), or null
     if (!mode) {
       this.beacon.visible = false;
       return;
@@ -501,8 +625,9 @@ export class NpcActor {
   }
 
   update(dt, elapsed, playerPos) {
+    if (this._disposed) return;
     if (this.beacon.visible) {
-      this.beacon.position.y = 1.98 + Math.sin(elapsed * 3.8) * 0.1;
+      this.beacon.position.y = 1.98 + Math.sin(elapsed * 3.8 + this._phaseOffset) * 0.1;
       this.beacon.rotation.y = elapsed * 2.2;
     }
     if (!this.model) return;
@@ -529,5 +654,17 @@ export class NpcActor {
     }
     this.model.rotation.y = this.yaw;
     if (this.mixer) this.mixer.update(dt);
+  }
+
+  dispose() {
+    this._disposed = true;
+    if (this.mixer) {
+      this.mixer.stopAllAction();
+      if (this.model && typeof this.mixer.uncacheRoot === 'function') {
+        this.mixer.uncacheRoot(this.model);
+      }
+      this.mixer = null;
+    }
+    this.actions.clear();
   }
 }

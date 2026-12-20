@@ -3,6 +3,7 @@
  * pluggable Storage adapter (defaults to localStorage), and JSON import/export.
  */
 export const SAVE_SCHEMA_VERSION = 1;
+export const WORLD_LAYOUT_VERSION = 2;
 export const DEFAULT_SAVE_KEY = 'cozy_island_save_v1';
 
 export function createDefaultSaveData() {
@@ -11,7 +12,8 @@ export function createDefaultSaveData() {
     updatedAt: new Date().toISOString(),
     player: {
       areaId: 'cloudberry_cove',
-      position: [0, 0, 0.35],
+      districtId: 'cloudberry_cove',
+      position: [0, 1.6, 4.0],
       yaw: 0,
       outfitId: 'default',
       emote: 'EmoteA',
@@ -42,6 +44,7 @@ export function createDefaultSaveData() {
       completed: [],
     },
     world: {
+      layoutVersion: WORLD_LAYOUT_VERSION,
       flags: {},
       collectedSpawns: {}, // { areaId: { spawnId: dayNumber } }
       placedProps: {
@@ -61,12 +64,11 @@ export function createDefaultSaveData() {
           { uid: 'home_lamp_1', itemId: 'cinnamoroll_lamptable', x: 3.3, z: -0.2, rotY: -0.4 },
           { uid: 'home_fireplace_1', itemId: 'cottage_fireplace', x: 0.0, z: -3.55, rotY: 0 },
         ],
-        starlight_beach: [],
       },
     },
     clock: {
       day: 1,
-      minutesOfDay: 13 * 60 + 25, // Cozy 1:25 PM sunny start (matching Cloudberry Cove reference!)
+      minutesOfDay: 13 * 60 + 25, // Cozy 1:25 PM sunny start
       mode: 'cozy', // 'cozy' (gentle game clock) | 'realtime'
       lastRealDate: null, // YYYY-MM-DD for realtime daily rollover tracking
     },
@@ -79,6 +81,40 @@ export function createDefaultSaveData() {
       cameraMode: 0,
     },
   };
+}
+
+/**
+ * Reconciles saves created under older starter-island layouts (layoutVersion < 2 or
+ * referencing removed standalone area 'starlight_beach') onto the unified Cloudberry Island
+ * world layout without wiping pearls, outfits, quests, inventory, or cottage furniture.
+ */
+export function reconcileWorldLayout(data) {
+  if (!data || typeof data !== 'object') return data;
+  if (!data.world || typeof data.world !== 'object') {
+    data.world = createDefaultSaveData().world;
+  }
+  const prevLayout = Number(data.world.layoutVersion || 1);
+  const wasLegacyBeach = data.player?.areaId === 'starlight_beach';
+  if (prevLayout < WORLD_LAYOUT_VERSION || wasLegacyBeach) {
+    if (wasLegacyBeach) {
+      data.player.areaId = 'cloudberry_cove';
+      data.player.districtId = 'starlight_beach';
+      data.player.position = [22, 0.55, 3];
+      data.player.yaw = 0;
+    } else if (data.player?.areaId === 'cloudberry_cove' && prevLayout < WORLD_LAYOUT_VERSION) {
+      data.player.districtId = 'cloudberry_cove';
+      data.player.position = [0, 1.6, 4.0];
+      data.player.yaw = 0;
+    }
+    if (data.world.placedProps && 'starlight_beach' in data.world.placedProps) {
+      delete data.world.placedProps.starlight_beach;
+    }
+    data.world.layoutVersion = WORLD_LAYOUT_VERSION;
+  }
+  if (!data.player.districtId) {
+    data.player.districtId = data.player.areaId === 'cottage_interior' ? 'cottage_interior' : 'cloudberry_cove';
+  }
+  return data;
 }
 
 // Keys whose object values are dynamic user maps (never re-inject deleted starter entries on reload!)

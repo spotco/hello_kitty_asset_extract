@@ -1,7 +1,10 @@
 /**
  * Data-driven Item definitions (forageables, treats, and placeable decorations).
- * Each placeable/pickup item references a local HKIA propSlug with an automatic procedural fallback.
+ * Each placeable/pickup item references a local HKIA propSlug with an automatic procedural fallback
+ * and explicit v1 sizing rules.
  */
+import { CANONICAL_PICKUP_SIZING } from '../core/sizing.js';
+
 export const ITEMS = [
   // --- Forageables & Treats ---
   {
@@ -12,7 +15,8 @@ export const ITEMS = [
     giftable: true,
     placeable: false,
     propSlug: 'cloudberry',
-    description: 'Sweet pastel berry that grows in sunlit patches around Cloudberry Cove.',
+    sizing: { ...CANONICAL_PICKUP_SIZING.cloudberry },
+    description: 'Sweet pastel berry that grows in sunlit patches around Cloudberry Cove and Blossom Garden.',
   },
   {
     id: 'seashell',
@@ -22,7 +26,7 @@ export const ITEMS = [
     giftable: true,
     placeable: false,
     propSlug: 'seashell',
-    targetHeight: 0.42,
+    sizing: { ...CANONICAL_PICKUP_SIZING.seashell },
     description: 'Iridescent shell washed gently onto Starlight Beach.',
   },
   {
@@ -33,7 +37,7 @@ export const ITEMS = [
     giftable: true,
     placeable: false,
     propSlug: 'starfish',
-    targetHeight: 0.34,
+    sizing: { ...CANONICAL_PICKUP_SIZING.starfish },
     description: 'Cheerful tidepool starfish that shimmers in the afternoon breeze.',
   },
   {
@@ -44,7 +48,7 @@ export const ITEMS = [
     giftable: true,
     placeable: false,
     propSlug: 'sanddollar',
-    targetHeight: 0.28,
+    sizing: { ...CANONICAL_PICKUP_SIZING.sanddollar },
     description: 'Smooth ivory treasure from the shoreline.',
   },
   {
@@ -55,7 +59,7 @@ export const ITEMS = [
     giftable: true,
     placeable: false,
     propSlug: 'cinnamon_roll',
-    targetHeight: 0.45,
+    sizing: { ...CANONICAL_PICKUP_SIZING.cinnamon_roll },
     description: 'Fresh-baked frosted cinnamon roll — everyone on the island adores these!',
   },
 
@@ -68,8 +72,8 @@ export const ITEMS = [
     giftable: false,
     placeable: true,
     propSlug: 'cinnamoroll_planter',
-    targetHeight: 1.05,
-    colliderRadius: 0.55,
+    sizing: { mode: 'height', target: 0.72 },
+    colliderRadius: 0.48,
     description: 'Pastel floral planter with Cinnamoroll cloud motifs.',
   },
   {
@@ -80,8 +84,8 @@ export const ITEMS = [
     giftable: false,
     placeable: true,
     propSlug: 'cinnamoroll_sign',
-    targetHeight: 1.22,
-    colliderRadius: 0.52,
+    sizing: { mode: 'height', target: 1.12 },
+    colliderRadius: 0.48,
     description: 'Adorable Cafe Cinnamon welcome sign.',
   },
   {
@@ -92,8 +96,8 @@ export const ITEMS = [
     giftable: false,
     placeable: true,
     propSlug: 'meadow_bench',
-    targetHeight: 1.15,
-    colliderRadius: 0.85,
+    sizing: { mode: 'width', target: 1.85 },
+    colliderRadius: 0.82,
     description: 'Cozy wooden garden bench for resting by the flowers.',
   },
   {
@@ -104,8 +108,8 @@ export const ITEMS = [
     giftable: false,
     placeable: true,
     propSlug: 'cottage_lamp',
-    targetHeight: 1.75,
-    colliderRadius: 0.42,
+    sizing: { mode: 'height', target: 1.95 },
+    colliderRadius: 0.36,
     description: 'Warm glowing storybook floor lamp.',
   },
   {
@@ -116,8 +120,8 @@ export const ITEMS = [
     giftable: false,
     placeable: true,
     propSlug: 'dreamy_plush',
-    targetHeight: 0.78,
-    colliderRadius: 0.4,
+    sizing: { mode: 'height', target: 0.74 },
+    colliderRadius: 0.38,
     description: 'Fluffy pastel lamb plushie stitched with starry thread.',
   },
   {
@@ -128,8 +132,8 @@ export const ITEMS = [
     giftable: false,
     placeable: true,
     propSlug: 'cinnamoroll_armchair',
-    targetHeight: 1.35,
-    colliderRadius: 0.72,
+    sizing: { mode: 'height', target: 1.28 },
+    colliderRadius: 0.68,
     description: 'Plush sky-blue armchair with a curled tail pillow.',
   },
   {
@@ -140,8 +144,8 @@ export const ITEMS = [
     giftable: false,
     placeable: true,
     propSlug: 'cinnamoroll_lamptable',
-    targetHeight: 1.18,
-    colliderRadius: 0.48,
+    sizing: { mode: 'height', target: 1.12 },
+    colliderRadius: 0.46,
     description: 'Sweet bedside lamp table with soft pastel trim.',
   },
   {
@@ -152,8 +156,7 @@ export const ITEMS = [
     giftable: false,
     placeable: true,
     propSlug: 'cinnamoroll_rug',
-    targetHeight: null,
-    worldScale: 0.42,
+    sizing: { mode: 'footprint', target: 3.1 },
     colliderRadius: 0.0,
     description: 'Soft cloud-patterned rug (walk right over it!).',
   },
@@ -165,8 +168,8 @@ export const ITEMS = [
     giftable: false,
     placeable: true,
     propSlug: 'cinnamoroll_ottoman',
-    targetHeight: 0.7,
-    colliderRadius: 0.48,
+    sizing: { mode: 'height', target: 0.62 },
+    colliderRadius: 0.44,
     description: 'Cushy little pouf shaped like a sunny cloud.',
   },
   {
@@ -177,8 +180,8 @@ export const ITEMS = [
     giftable: false,
     placeable: true,
     propSlug: 'dreamy_bed',
-    targetHeight: 1.45,
-    colliderRadius: 1.05,
+    sizing: { mode: 'height', target: 1.38 },
+    colliderRadius: 1.0,
     description: 'Soft dreamy bed for afternoon cloud naps.',
   },
   {
@@ -189,8 +192,8 @@ export const ITEMS = [
     giftable: false,
     placeable: true,
     propSlug: 'cottage_fireplace',
-    targetHeight: 2.0,
-    colliderRadius: 0.9,
+    sizing: { mode: 'height', target: 2.0 },
+    colliderRadius: 0.85,
     description: 'Warm hearth for chilly island evenings.',
   },
 ];

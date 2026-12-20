@@ -2,13 +2,22 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { EventBus } from '../Game/core/events.js';
-import { SaveManager, SAVE_SCHEMA_VERSION, createDefaultSaveData, migrateSaveData } from '../Game/core/save.js';
+import {
+  SaveManager,
+  SAVE_SCHEMA_VERSION,
+  WORLD_LAYOUT_VERSION,
+  createDefaultSaveData,
+  migrateSaveData,
+  reconcileWorldLayout,
+} from '../Game/core/save.js';
+import { FeatureManager } from '../Game/core/features.js';
 import { GameClock } from '../Game/core/clock.js';
 import { GameState } from '../Game/core/game_state.js';
 import { ContentRegistry } from '../Game/core/registry.js';
 import { ITEMS } from '../Game/content/items.js';
 import { NPCS } from '../Game/content/npcs.js';
 import { QUESTS } from '../Game/content/quests.js';
+import { createTropicalMusicBoxPack, TROPICAL_MUSIC_BOX_PACK_ID } from '../Game/content/packs/tropical_music_box.js';
 
 class MemoryStorage {
   constructor() {
@@ -165,4 +174,79 @@ test('Realtime clock mode triggers daily rollover on calendar date change and re
   assert.equal(data.clock.lastRealDate, '2026-12-18');
   assert.equal(state.isSpawnCollectedToday('cloudberry_cove', 'cove_berry_1'), false);
   assert.equal(state.data.friendship.pekkle.talkedToday, false);
+});
+
+test('PR #2 regression: save reset & import keep gameState, clock.data, and features.saveData referencing the exact replacement save object', () => {
+  const storage = new MemoryStorage();
+  const events = new EventBus();
+  const registry = new ContentRegistry();
+  registry.registerItems(ITEMS);
+  registry.registerNpcs(NPCS);
+  registry.registerQuests(QUESTS);
+
+  const sm = new SaveManager({ storage, key: 'test_save_ref_identity' });
+  const initial = sm.load();
+  const clock = new GameClock(initial, events);
+  const state = new GameState({ saveManager: sm, registry, events, initialData: initial });
+  const features = new FeatureManager({ getSaveData: () => state.data, events });
+  features.registerPack(createTropicalMusicBoxPack());
+  features.applyEnabledPacks({ registry });
+
+  const replaceActiveSave = (nextData) => {
+    const reconciled = reconcileWorldLayout(nextData);
+    state.replaceData(reconciled);
+    clock.data = reconciled;
+    features.setSaveData(reconciled);
+    return reconciled;
+  };
+
+  assert.strictEqual(features.saveData, state.data);
+  assert.strictEqual(clock.data, state.data);
+
+  // 1. Reset save -> all references point to new reset save object, and feature mutations persist in it
+  const resetObj = replaceActiveSave(sm.reset());
+  assert.strictEqual(features.saveData, resetObj);
+  assert.strictEqual(clock.data, resetObj);
+  assert.strictEqual(state.data, resetObj);
+  assert.notStrictEqual(resetObj, initial);
+
+  features.setEnabled(TROPICAL_MUSIC_BOX_PACK_ID, false);
+  state.setFlag('tmb.played_full_melody', true);
+  assert.equal(resetObj.features[TROPICAL_MUSIC_BOX_PACK_ID], false);
+  const exportedAfterReset = JSON.parse(sm.exportJson(state.data));
+  assert.equal(exportedAfterReset.features[TROPICAL_MUSIC_BOX_PACK_ID], false);
+  assert.equal(exportedAfterReset.world.flags['tmb.played_full_melody'], true);
+
+  // 2. Import save -> all references immediately switch to imported save object
+  const backup = createDefaultSaveData();
+  backup.player.pearls = 321;
+  backup.features[TROPICAL_MUSIC_BOX_PACK_ID] = true;
+  const imp = sm.safeImportJson(JSON.stringify(backup));
+  assert.equal(imp.ok, true);
+
+  const importedObj = replaceActiveSave(imp.data);
+  assert.strictEqual(features.saveData, importedObj);
+  assert.strictEqual(clock.data, importedObj);
+  assert.strictEqual(state.data, importedObj);
+  assert.equal(features.isEnabled(TROPICAL_MUSIC_BOX_PACK_ID), true);
+
+  // Mutating pack toggle after import updates the replacement object & exports cleanly
+  features.setEnabled(TROPICAL_MUSIC_BOX_PACK_ID, false);
+  assert.equal(importedObj.features[TROPICAL_MUSIC_BOX_PACK_ID], false);
+  const exportedAfterImport = JSON.parse(sm.exportJson(state.data));
+  assert.equal(exportedAfterImport.player.pearls, 321);
+  assert.equal(exportedAfterImport.features[TROPICAL_MUSIC_BOX_PACK_ID], false);
+});
+
+test('Incompatible old starter-island layout reconciles safely onto unified Cloudberry Island v2', () => {
+  const legacyBeachSave = migrateSaveData(FIXTURE_V0_LEGACY, { strict: true });
+  legacyBeachSave.world.layoutVersion = 1;
+  const reconciled = reconcileWorldLayout(legacyBeachSave);
+
+  assert.equal(reconciled.world.layoutVersion, WORLD_LAYOUT_VERSION);
+  assert.equal(reconciled.player.areaId, 'cloudberry_cove');
+  assert.equal(reconciled.player.districtId, 'starlight_beach');
+  assert.deepEqual(reconciled.player.position, [22, 0.55, 3]);
+  assert.equal(reconciled.player.pearls, 112);
+  assert.deepEqual(reconciled.quests.completed, ['pekkle_cloudberries']);
 });

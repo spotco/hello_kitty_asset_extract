@@ -1,14 +1,17 @@
 /**
  * Sample Isolated Content Pack: `pack.tropical_music_box`
+ * Migrated onto the Named Expansion Plot API (`cove.music_nook` at `(3.2, 7.4)`).
  * Demonstrates the complete future-agent creator workflow:
- *   1. Discovered via `python scripts/asset_catalog.py search musicbox` (`crafted_tropicalmusicbox`)
- *   2. Registers namespaced item, quest, untimed melody activity (using flexible Activity HUD),
- *      and an interactive shrine prop in Cloudberry Cove.
- *   3. Can be toggled OFF via `?disable=pack.tropical_music_box` or Settings/Dev Tools without
- *      breaking core, portals, or deleting player save progress (dormant state preserved!).
+ *   1. Claims reserved plot `cove.music_nook` via `ctx.areaManager.claimPlot(...)`
+ *   2. Registers namespaced item, quest, untimed melody activity (flexible Activity HUD),
+ *      and procedural fallback for `crafted_tropicalmusicbox`.
+ *   3. Can be toggled OFF via `?disable=pack.tropical_music_box` or Settings/Dev Tools,
+ *      leaving a clean natural garden clearing with zero leftover shrine, collider, quest,
+ *      activity, or UI while preserving dormant save progress.
  */
 
 export const TROPICAL_MUSIC_BOX_PACK_ID = 'pack.tropical_music_box';
+export const TROPICAL_MUSIC_BOX_PLOT_ID = 'cove.music_nook';
 
 export const TROPICAL_MUSIC_BOX_ITEMS = [
   {
@@ -19,8 +22,8 @@ export const TROPICAL_MUSIC_BOX_ITEMS = [
     giftable: false,
     placeable: true,
     propSlug: 'crafted_tropicalmusicbox',
-    targetHeight: 0.78,
-    colliderRadius: 0.45,
+    sizing: { mode: 'height', target: 0.92 },
+    colliderRadius: 0.38,
     description: 'Hand-crafted beach music box with a dancing Nul figurine inside.',
   },
 ];
@@ -46,7 +49,7 @@ export const TROPICAL_MUSIC_BOX_QUESTS = [
     },
     dialogue: {
       offerText:
-        'Did you spot that cute Tropical Music Box by the sunny garden path? Try playing all 5 chimes on it!',
+        'Did you spot that cute Tropical Music Box in the sunny music nook south of the plaza? Try playing all 5 chimes on it!',
       acceptLabel: 'Ooh, I’ll play a tune!',
       acceptedText: 'Walk up to the Tropical Music Box (or launch it from Explore) and chime all 5 notes!',
       reminderText: 'Play all 5 chimes on the Tropical Music Box to finish the tune!',
@@ -108,7 +111,6 @@ export function createMelodyChimeActivity() {
             primaryAction: done ? null : { label: `Play ${nextNote}`, onClick: playNext },
           };
         },
-        // Helper for keyboard / automated tests
         playNextNote: playNext,
         dispose() {},
       };
@@ -116,11 +118,54 @@ export function createMelodyChimeActivity() {
   };
 }
 
+export function mountTropicalMusicBox(ctx) {
+  const plot = ctx.areaManager.claimPlot({
+    plotId: TROPICAL_MUSIC_BOX_PLOT_ID,
+    ownerId: TROPICAL_MUSIC_BOX_PACK_ID,
+    footprintRadius: 0.75,
+    height: 1.10,
+    tags: ['music'],
+  });
+
+  plot.placeProp({
+    slug: 'crafted_tropicalmusicbox',
+    localX: 0,
+    localZ: 0,
+    footprintRadius: 0.45,
+    sizing: { mode: 'height', target: 0.92 },
+  });
+
+  plot.addCollider({
+    type: 'circle',
+    localX: 0,
+    localZ: 0,
+    r: 0.38,
+    blocksFlight: false,
+    height: 0.92,
+  });
+
+  plot.addInteractable({
+    id: 'tmb.music_box_shrine',
+    localX: 0,
+    localZ: 0,
+    radius: 1.85,
+    label: 'Play Tropical Music Box',
+    icon: '🎶',
+    priority: 2,
+    activityId: 'tmb.melody_chime',
+    onInteract: () => {
+      ctx.events.emit('activity:requestStart', { activityId: 'tmb.melody_chime' });
+    },
+  });
+
+  return () => plot.dispose();
+}
+
 export function createTropicalMusicBoxPack({ THREE = null } = {}) {
   return {
     id: TROPICAL_MUSIC_BOX_PACK_ID,
     name: 'Tropical Music Box',
-    description: 'Adds the discoverable Tropical Music Box decoration, 5-note chill melody activity, and cove shrine.',
+    description: 'Adds the discoverable Tropical Music Box decoration, 5-note chill melody activity, and cove music nook.',
     defaultEnabled: true,
     register({ registry, assets, areaHooks }) {
       registry.registerItems(TROPICAL_MUSIC_BOX_ITEMS);
@@ -131,55 +176,55 @@ export function createTropicalMusicBoxPack({ THREE = null } = {}) {
       if (assets && THREE) {
         assets.registerProceduralFallback('crafted_tropicalmusicbox', () => {
           const g = new THREE.Group();
-          const box = new THREE.Mesh(
-            new THREE.CylinderGeometry(0.32, 0.36, 0.28, 8),
-            new THREE.MeshStandardMaterial({ color: 0x9ce2ef, roughness: 0.55 }),
+          const base = new THREE.Mesh(
+            new THREE.BoxGeometry(0.56, 0.32, 0.56),
+            new THREE.MeshStandardMaterial({ color: 0x9ce2ef, roughness: 0.5 }),
           );
-          box.position.y = 0.14;
-          box.castShadow = true;
-          g.add(box);
+          base.position.y = 0.16;
+          base.castShadow = true;
+          g.add(base);
+
+          const trim = new THREE.Mesh(
+            new THREE.BoxGeometry(0.60, 0.06, 0.60),
+            new THREE.MeshStandardMaterial({ color: 0xffe49c, roughness: 0.45 }),
+          );
+          trim.position.y = 0.32;
+          g.add(trim);
+
           const lid = new THREE.Mesh(
-            new THREE.CylinderGeometry(0.3, 0.3, 0.06, 8),
-            new THREE.MeshStandardMaterial({ color: 0xb7e48b, roughness: 0.6 }),
+            new THREE.BoxGeometry(0.54, 0.05, 0.48),
+            new THREE.MeshStandardMaterial({ color: 0xb7e48b, roughness: 0.55 }),
           );
-          lid.position.set(0, 0.45, -0.22);
-          lid.rotation.x = 1.1;
+          lid.position.set(0, 0.56, -0.24);
+          lid.rotation.x = 1.15;
+          lid.castShadow = true;
           g.add(lid);
-          const fig = new THREE.Mesh(
-            new THREE.SphereGeometry(0.11, 10, 10),
-            new THREE.MeshStandardMaterial({ color: 0x6cd19b, roughness: 0.5 }),
+
+          const noteStem = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.03, 0.03, 0.34, 8),
+            new THREE.MeshStandardMaterial({ color: 0xff8bb7, emissive: 0xff6da5, emissiveIntensity: 0.25 }),
           );
-          fig.position.y = 0.34;
-          g.add(fig);
+          noteStem.position.set(0.06, 0.52, 0);
+          g.add(noteStem);
+
+          const noteHead = new THREE.Mesh(
+            new THREE.SphereGeometry(0.10, 10, 10),
+            new THREE.MeshStandardMaterial({ color: 0xff8bb7, emissive: 0xff6da5, emissiveIntensity: 0.25 }),
+          );
+          noteHead.position.set(0, 0.40, 0);
+          g.add(noteHead);
           return g;
         });
       }
 
-      // Attach an optional ambient world prop & interactable in Cloudberry Cove
+      // Mount cleanly onto the reserved Named Expansion Plot `cove.music_nook`
       if (areaHooks) {
         areaHooks.push({
           areaId: 'cloudberry_cove',
-          async mount({ areaContainer, assets: am, getGroundHeight, addInteractable, addCollider, events }) {
-            const x = 2.45;
-            const z = 2.65;
-            const gy = getGroundHeight(x, z);
-            const prop = await am.createPropInstance('crafted_tropicalmusicbox', { targetHeight: 0.78 });
-            prop.position.set(x, gy, z);
-            prop.rotation.y = -0.5;
-            areaContainer.add(prop);
-            addCollider({ x, z, r: 0.48 });
-            addInteractable({
-              id: 'tmb_cove_shrine',
-              x,
-              z,
-              radius: 1.75,
-              label: 'Play Tropical Music Box',
-              icon: '🎶',
-              priority: 2,
-              onInteract: () => {
-                events.emit('activity:requestStart', { activityId: 'tmb.melody_chime' });
-              },
-            });
+          packId: TROPICAL_MUSIC_BOX_PACK_ID,
+          plotId: TROPICAL_MUSIC_BOX_PLOT_ID,
+          mount(ctx) {
+            return mountTropicalMusicBox(ctx);
           },
         });
       }

@@ -3,9 +3,10 @@
  * future fishing/bug-catching/rhythm/delivery challenges) with a uniform lifecycle.
  */
 export class ActivityRunner {
-  constructor({ registry, scene, gameState, events, sound }) {
+  constructor({ registry, scene, assets = null, gameState, events, sound }) {
     this.registry = registry;
     this.scene = scene;
+    this.assets = assets;
     this.state = gameState;
     this.events = events;
     this.sound = sound;
@@ -27,6 +28,7 @@ export class ActivityRunner {
     this.currentDef = def;
     this.current = def.createInstance({
       scene: this.scene,
+      assets: this.assets,
       state: this.state,
       events: this.events,
       sound: this.sound,

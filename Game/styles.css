@@ -669,6 +669,12 @@ body {
   box-shadow: 0 6px 18px rgba(190, 61, 116, 0.22), 0 0 0 2px #f2b7d1;
 }
 
+.dock-btn-fly {
+  touch-action: none;
+  min-width: 64px;
+  min-height: 64px;
+}
+
 .dock-circle-fly {
   width: 64px;
   height: 64px;
@@ -1184,10 +1190,14 @@ body {
     height: 48px;
     font-size: 20px;
   }
+  .dock-btn-fly {
+    min-width: 62px;
+    min-height: 62px;
+  }
   .dock-circle-fly {
-    width: 56px;
-    height: 56px;
-    font-size: 24px;
+    width: 62px;
+    height: 62px;
+    font-size: 25px;
   }
   .item-grid,
   .wardrobe-grid {

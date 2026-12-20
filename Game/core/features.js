@@ -5,12 +5,25 @@
  * (items, quests, flags, placed decorations) as dormant state so nothing is ever lost.
  */
 export class FeatureManager {
-  constructor({ saveData = null, urlOverrides = null, events = null } = {}) {
-    this.saveData = saveData;
+  constructor({ saveData = null, getSaveData = null, urlOverrides = null, events = null } = {}) {
+    this._saveData = saveData;
+    this._getSaveData = typeof getSaveData === 'function' ? getSaveData : null;
     this.events = events;
     this.urlOverrides = urlOverrides || new Map(); // id -> boolean
     this.packs = new Map();
     this.applied = new Set();
+  }
+
+  get saveData() {
+    return this._getSaveData ? this._getSaveData() : this._saveData;
+  }
+
+  set saveData(nextData) {
+    this._saveData = nextData;
+  }
+
+  setSaveData(nextData) {
+    this._saveData = nextData;
   }
 
   static parseUrlOverrides(searchString = '') {

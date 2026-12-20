@@ -1,5 +1,7 @@
 import * as THREE from '../../../web_character_viewer/vendor/three.module.js';
 import { AREA_MANIFESTS } from '../../content/areas_manifest.js';
+import { CollisionWorld } from '../../core/collision.js';
+import { FlatRoomTerrain } from '../../core/terrain.js';
 import { createHeartGeometry } from '../prop_builders.js';
 
 function createPlankFloorTexture() {
@@ -38,13 +40,11 @@ function createWallpaperTexture() {
   ctx.fillStyle = '#FFF7F0';
   ctx.fillRect(0, 0, size, size);
 
-  // Soft pastel blue & pink vertical stripes
   const stripeW = size / 12;
   for (let i = 0; i < 12; i++) {
     ctx.fillStyle = i % 2 === 0 ? '#FFEFF6' : '#EDF8FF';
     ctx.fillRect(i * stripeW, 0, stripeW, size);
   }
-  // Cream wainscoting bottom trim
   ctx.fillStyle = '#FFF5E6';
   ctx.fillRect(0, size * 0.68, size, size * 0.32);
   ctx.fillStyle = '#E5CCB0';
@@ -64,7 +64,20 @@ export const COTTAGE_INTERIOR_AREA = {
     const root = new THREE.Group();
     const roomW = 9.4;
     const roomD = 8.4;
+    const halfW = roomW / 2;
+    const halfD = roomD / 2;
     const wallH = 4.4;
+
+    const terrain = new FlatRoomTerrain({ halfW, halfD, floorY: 0, districtId: 'cottage_interior', surfaceType: 'wood_floor' });
+
+    // Perimeter wall segment colliders (keeps Cinnamoroll smoothly inside 9.4 x 8.4m room)
+    const colliders = [
+      { id: 'cottage_wall_north', type: 'segment', ax: -halfW, az: -halfD, bx: halfW, bz: -halfD, radius: 0.18, blocksFlight: true },
+      { id: 'cottage_wall_south', type: 'segment', ax: -halfW, az: halfD + 0.12, bx: halfW, bz: halfD + 0.12, radius: 0.12, blocksFlight: true },
+      { id: 'cottage_wall_west', type: 'segment', ax: -halfW, az: -halfD, bx: -halfW, bz: halfD, radius: 0.18, blocksFlight: true },
+      { id: 'cottage_wall_east', type: 'segment', ax: halfW, az: -halfD, bx: halfW, bz: halfD, radius: 0.18, blocksFlight: true },
+    ];
+    const collisionWorld = new CollisionWorld(colliders);
 
     // Warm wood floor
     const floorTex = createPlankFloorTexture();
@@ -76,29 +89,28 @@ export const COTTAGE_INTERIOR_AREA = {
     groundMesh.receiveShadow = true;
     root.add(groundMesh);
 
-    // Cozy pastel striped walls (back + left + right — front stays open for Animal Crossing diorama camera!)
+    // Cozy pastel striped walls (back + left + right — front stays open for Animal Crossing diorama camera)
     const wallTex = createWallpaperTexture();
     const wallMat = new THREE.MeshStandardMaterial({ map: wallTex, roughness: 0.88 });
     const trimMat = new THREE.MeshStandardMaterial({ color: 0xebd3b8, roughness: 0.8 });
 
     const backWall = new THREE.Mesh(new THREE.BoxGeometry(roomW + 0.3, wallH, 0.28), wallMat);
-    backWall.position.set(0, wallH / 2, -roomD / 2 - 0.14);
+    backWall.position.set(0, wallH / 2, -halfD - 0.14);
     backWall.receiveShadow = true;
     root.add(backWall);
 
     const leftWall = new THREE.Mesh(new THREE.BoxGeometry(0.28, wallH, roomD + 0.3), wallMat);
-    leftWall.position.set(-roomW / 2 - 0.14, wallH / 2, 0);
+    leftWall.position.set(-halfW - 0.14, wallH / 2, 0);
     leftWall.receiveShadow = true;
     root.add(leftWall);
 
     const rightWall = new THREE.Mesh(new THREE.BoxGeometry(0.28, wallH, roomD + 0.3), wallMat);
-    rightWall.position.set(roomW / 2 + 0.14, wallH / 2, 0);
+    rightWall.position.set(halfW + 0.14, wallH / 2, 0);
     rightWall.receiveShadow = true;
     root.add(rightWall);
 
-    // Baseboard trim
     const backTrim = new THREE.Mesh(new THREE.BoxGeometry(roomW + 0.1, 0.24, 0.1), trimMat);
-    backTrim.position.set(0, 0.12, -roomD / 2 + 0.04);
+    backTrim.position.set(0, 0.12, -halfD + 0.04);
     root.add(backTrim);
 
     // Two sunlit pastel windows on the back wall flanking the fireplace
@@ -111,10 +123,9 @@ export const COTTAGE_INTERIOR_AREA = {
     });
     for (const wx of [-2.85, 2.85]) {
       const win = new THREE.Group();
-      win.position.set(wx, 2.35, -roomD / 2 + 0.06);
+      win.position.set(wx, 2.35, -halfD + 0.06);
       win.add(new THREE.Mesh(new THREE.BoxGeometry(1.5, 1.35, 0.12), frameMat));
-      const g = new THREE.Mesh(new THREE.BoxGeometry(1.26, 1.12, 0.15), skyGlassMat);
-      win.add(g);
+      win.add(new THREE.Mesh(new THREE.BoxGeometry(1.26, 1.12, 0.15), skyGlassMat));
       win.add(new THREE.Mesh(new THREE.BoxGeometry(0.08, 1.18, 0.18), frameMat));
       win.add(new THREE.Mesh(new THREE.BoxGeometry(1.32, 0.08, 0.18), frameMat));
       root.add(win);
@@ -145,18 +156,33 @@ export const COTTAGE_INTERIOR_AREA = {
     return {
       root,
       groundMesh,
-      colliders: [],
+      raycastGroundTargets: [groundMesh],
+      terrain,
+      colliders,
+      collisionWorld,
       extraInteractables: [],
-      getGroundHeight: () => 0,
-      clampPosition(x, z) {
-        return {
-          x: THREE.MathUtils.clamp(x, -roomW / 2 + 0.72, roomW / 2 - 0.72),
-          z: THREE.MathUtils.clamp(z, -roomD / 2 + 0.72, roomD / 2 - 0.45),
-        };
+      fadeOccluders: [],
+      solidOccluders: [],
+      getGroundHeight: (x, z) => terrain.getGroundHeight(x, z),
+      getGroundNormal: (x, z) => terrain.getGroundNormal(x, z),
+      isWalkable: (x, z) => terrain.isWalkable(x, z),
+      getSurfaceType: (x, z) => terrain.getSurfaceType(x, z),
+      getDistrictAt: (x, z) => terrain.getDistrictAt(x, z),
+      addCollider(col) {
+        const added = collisionWorld.add(col);
+        if (added) colliders.push(added);
+        return added;
+      },
+      removeCollider(col) {
+        if (!col) return false;
+        const idx = colliders.indexOf(col);
+        if (idx !== -1) colliders.splice(idx, 1);
+        return collisionWorld.removeById(col.id);
       },
       getPlayBounds() {
         return { centerX: 0, centerZ: 0, radius: 3.4 };
       },
+      applyLighting() {},
       update() {},
     };
   },
