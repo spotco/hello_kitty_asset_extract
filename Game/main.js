@@ -386,6 +386,79 @@ events.on('player:districtEntered', ({ to }) => {
   }
 });
 
+// --- BGM: district/area music switching (see Game/core/audio.js + docs/audio/) ---
+// District classification reuses the authoritative env.getDistrictAt(x, z)
+// (terrain.getIslandDistrictAt) — no hardcoded district coordinates here.
+const DISTRICT_TO_BGM = {
+  cloudberry_cove: 'overworld',
+  starlight_beach: 'starlight_beach',
+  blossom_garden: 'blossom_garden',
+  cloudrest_heights: 'cloudrest_heights',
+};
+const BGM_DWELL_MS = 1500; // hysteresis: a new district must persist this long before switching
+let bgmTrack = null;
+let bgmPendingTrack = null;
+let bgmPendingSince = 0;
+let bgmLastAreaId = null;
+
+function desiredBgmTrack() {
+  const areaId = areaManager.currentAreaDef?.id;
+  if (!areaId) return null;
+  if (areaId === 'cottage_interior') return 'inside_house';
+  if (areaId !== 'cloudberry_cove') return 'overworld';
+  const district = areaManager.currentEnv?.getDistrictAt?.(player.root.position.x, player.root.position.z);
+  return DISTRICT_TO_BGM[district] || 'overworld';
+}
+
+function updateBgm() {
+  const desired = desiredBgmTrack();
+  if (!desired) return;
+  const areaId = areaManager.currentAreaDef?.id;
+  // Area changes are discrete (fade/travel), so switch immediately.
+  if (areaId !== bgmLastAreaId) {
+    bgmLastAreaId = areaId;
+    bgmPendingTrack = null;
+    if (desired !== bgmTrack) {
+      bgmTrack = desired;
+      sound.setMusicTrack(desired);
+    }
+    return;
+  }
+  if (desired === bgmTrack) {
+    bgmPendingTrack = null;
+    return;
+  }
+  // District borders are continuous: require the new district to persist.
+  const now = performance.now();
+  if (bgmPendingTrack !== desired) {
+    bgmPendingTrack = desired;
+    bgmPendingSince = now;
+    return;
+  }
+  if (now - bgmPendingSince >= BGM_DWELL_MS) {
+    bgmTrack = desired;
+    bgmPendingTrack = null;
+    sound.setMusicTrack(desired);
+  }
+}
+
+// Unlock/resume Web Audio on the first user gesture (autoplay policy).
+window.addEventListener('pointerdown', () => sound.unlockAudio(), { once: true });
+window.addEventListener('keydown', () => sound.unlockAudio(), { once: true });
+
+// Duck BGM under the melody-chime activity (it IS the audio) and dialogue.
+events.on('activity:started', ({ activityId }) => {
+  if (activityId === 'tmb.melody_chime') sound.setBgmDucked(true);
+});
+events.on('activity:finished', ({ activityId }) => {
+  if (activityId === 'tmb.melody_chime') sound.setBgmDucked(false);
+});
+events.on('activity:cancelled', ({ activityId }) => {
+  if (activityId === 'tmb.melody_chime') sound.setBgmDucked(false);
+});
+events.on('dialogue:opened', () => sound.setBgmDucked(true));
+events.on('dialogue:closed', () => sound.setBgmDucked(false));
+
 // --- 5. Input Handling (Keyboard + Independent Multitouch Drag-Steer & Jump + Tap-to-Walk) ---
 const raycaster = new THREE.Raycaster();
 const pointerNdc = new THREE.Vector2();
@@ -603,6 +676,7 @@ function animate() {
 
   ui.setFlyButtonState(player.locomotionMode);
   areaManager.update(dt, elapsed, player.root.position);
+  updateBgm();
 
   if (placement.isPlacing() && areaManager.currentEnv) {
     placement.updatePreview(player.root.position, player.yaw, areaManager.currentEnv.getGroundHeight);
@@ -699,6 +773,7 @@ async function init() {
     ui.setFlyButtonState(player.locomotionMode);
   }
   snapCameraToPlayer();
+  updateBgm();
 
   ui.setLoading(false);
   ui.refreshHud();
@@ -765,6 +840,14 @@ async function init() {
     },
     getState: () => {
       const env = areaManager.currentEnv;
+      // BGM telemetry (read-only; no audio state is mutated by tests).
+      const bgm = {
+        track: bgmTrack,
+        desiredTrack: sound._desiredTrack ?? null,
+        currentTrack: sound._currentTrack ?? null,
+        muted: sound.muted,
+        ducked: sound._bgmDucked ?? false,
+      };
       const px = player.root.position.x;
       const py = player.root.position.y;
       const pz = player.root.position.z;
@@ -803,6 +886,7 @@ async function init() {
           triangles: renderer.info.render.triangles,
         },
         lastDisposalStats: areaManager.lastDisposalStats,
+        bgm,
       };
     },
   };

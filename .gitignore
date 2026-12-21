@@ -1,6 +1,9 @@
 # Extracted/copied game assets and converted media
 /extracted/
 
+# Unapproved BGM candidate MP3s (only human-approved tracks go in Game/assets/audio/)
+/audio_candidates/
+
 # Generated reports & local visual verification captures
 /reports/*.csv
 /reports/cab_index.json
